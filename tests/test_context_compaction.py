@@ -708,7 +708,7 @@ def test_estimate_tokens_heuristic() -> None:
 
 def _rounds(char: str, n_chars: int, rounds: int = 3) -> list[ChatMessage]:
     msgs = [ChatMessage(role="system", content="sys")]
-    for i in range(rounds):
+    for _i in range(rounds):
         msgs.append(ChatMessage(role="user", content=char * n_chars))
         msgs.append(ChatMessage(role="assistant", content=char * n_chars))
     return msgs

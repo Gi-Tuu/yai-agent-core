@@ -58,7 +58,8 @@ class CompactionPolicy:
     def __post_init__(self) -> None:
         if isinstance(self.parallel, bool) or self.parallel < 1:
             raise ValueError("parallel 必须是 >=1 的整数")
-        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or self.max_tokens < 0:
+        if (isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int)
+                or self.max_tokens < 0):
             raise ValueError("max_tokens 必须是 >=0 的整数")
 
     @classmethod
