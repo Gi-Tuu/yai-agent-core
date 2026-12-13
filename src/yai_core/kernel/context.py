@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from yai_core.types import (
     ChatMessage,
@@ -13,6 +14,27 @@ from yai_core.types import (
 #: 渲染出来的占位文本长度——按占位长度计账，等于"图片不占预算"，长会话里会被
 #: 悄悄塞满。这个值是**保守代理**（不是精确计费）：一张图约 1k–4k token 量级。
 IMAGE_CONTEXT_COST_CHARS = 4000
+
+#: token 口径下的一张图片估算成本（约 1k token 量级，保守代理）。
+IMAGE_CONTEXT_COST_TOKENS = 1000
+
+_CJK_RE = re.compile(
+    "[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7a3\u1100-\u11ff]"
+)
+
+
+def estimate_tokens(text: str) -> int:
+    """粗估文本 token 数（无 tokenizer 的启发式，宿主大窗口预算用）。
+
+    口径：CJK 字符约 1 字 1 token，其余字符约 4 字 1 token（英文/代码常见量级）。
+    这是预算触发口径而非计费口径：误差 ±30% 量级，只用于决定何时压缩/裁剪，
+    不用于向用户报账。空串 → 0。
+    """
+    if not text:
+        return 0
+    cjk = len(_CJK_RE.findall(text))
+    other = len(text) - cjk
+    return cjk + (other + 3) // 4
 
 
 def message_cost(
@@ -43,6 +65,25 @@ def message_cost(
     return total
 
 
+def message_cost_tokens(
+    message: ChatMessage, *, image_cost_tokens: int = IMAGE_CONTEXT_COST_TOKENS
+) -> int:
+    """一条消息的 token 估算成本（与 :func:`message_cost` 同结构，仅换计量）。"""
+    total = estimate_tokens(message.content)
+    if message.tool_calls:
+        total += estimate_tokens(
+            json.dumps(message.tool_calls, ensure_ascii=False, default=str)
+        )
+    for part in getattr(message, "parts", None) or ():
+        if isinstance(part, ImagePart):
+            total += image_cost_tokens
+        elif isinstance(part, ResourcePart):
+            total += estimate_tokens(part.uri) + estimate_tokens(part.name)
+        else:
+            total += estimate_tokens(getattr(part, "text", ""))
+    return total
+
+
 class Context:
     """单次运行的对话上下文。
 
@@ -63,9 +104,15 @@ class Context:
         max_chars: int = 24000,
         image_cost_chars: int = IMAGE_CONTEXT_COST_CHARS,
         trim_on_add: bool = True,
+        max_tokens: int = 0,
+        image_cost_tokens: int = IMAGE_CONTEXT_COST_TOKENS,
     ) -> None:
         self.max_chars = max_chars
         self.image_cost_chars = image_cost_chars
+        # token 预算（>0 启用，与字符预算互斥口径）：启用时裁剪/压缩触发按
+        # message_cost_tokens 计量，max_chars 仅作兼容保留。
+        self.max_tokens = max_tokens
+        self.image_cost_tokens = image_cost_tokens
         self.trim_on_add = trim_on_add
         self.messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
 
@@ -99,6 +146,20 @@ class Context:
             raise ValueError("替换区间终点必须大于起点")
         self.messages = [*self.messages[:start], summary, *self.messages[end:]]
 
+    def _cost_of(self, message: ChatMessage) -> int:
+        if self.max_tokens > 0:
+            return message_cost_tokens(message, image_cost_tokens=self.image_cost_tokens)
+        return message_cost(message, image_cost_chars=self.image_cost_chars)
+
+    @property
+    def budget(self) -> int:
+        """当前生效预算（token 口径优先，与 _cost_of 同口径）。"""
+        return self.max_tokens or self.max_chars
+
+    def total_cost(self) -> int:
+        """当前全部消息在生效口径下的总量（触发压缩/裁剪用）。"""
+        return sum(self._cost_of(m) for m in self.messages)
+
     def enforce_budget(self) -> None:
         """硬裁剪：超预算时丢弃最旧的整轮历史；system 永留，至少保留最后一轮。
 
@@ -108,12 +169,10 @@ class Context:
         反向依赖 memory 包，这里保留一份私有实现，两处改动必须同步（第 13 章讲义）。
         候补边界之后没有新一轮时，宁可超预算也保留最后一轮（含其工具消息）。
         """
-        total = self.total_chars()
+        total = self.total_cost()
         i = 1
-        while total > self.max_chars and i < len(self.messages) - 1:
-            total -= message_cost(
-                self.messages[i], image_cost_chars=self.image_cost_chars
-            )
+        while total > self.budget and i < len(self.messages) - 1:
+            total -= self._cost_of(self.messages[i])
             i += 1
         if i <= 1:
             return

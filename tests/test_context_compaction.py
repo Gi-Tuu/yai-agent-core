@@ -16,7 +16,7 @@ from yai_core.kernel.compaction import (
     split_compaction_segments,
     user_round_starts,
 )
-from yai_core.kernel.context import Context
+from yai_core.kernel.context import Context, estimate_tokens
 from yai_core.memory import InMemoryStore
 from yai_core.types import ChatMessage, EventType
 
@@ -696,3 +696,57 @@ def test_context_max_chars_large_budget_preserves_history() -> None:
 def test_context_max_chars_invalid_rejected() -> None:
     with pytest.raises(ValueError):
         AgentCore(ScriptedModel(), context_max_chars=0)
+
+
+def test_estimate_tokens_heuristic() -> None:
+    """token 估算口径:CJK 1 字≈1 token、其余 4 字≈1 token(ceil)。"""
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("a" * 400) == 100
+    assert estimate_tokens("字" * 100) == 100
+    assert estimate_tokens("ab字" * 100) == 100 + 50
+
+
+def _rounds(char: str, n_chars: int, rounds: int = 3) -> list[ChatMessage]:
+    msgs = [ChatMessage(role="system", content="sys")]
+    for _i in range(rounds):
+        msgs.append(ChatMessage(role="user", content=char * n_chars))
+        msgs.append(ChatMessage(role="assistant", content=char * n_chars))
+    return msgs
+
+
+def test_select_compaction_range_token_mode() -> None:
+    """token 口径:英文长文字符超线但 token 未到 → 不压;CJK 同样字符数 → 压。"""
+    policy = CompactionPolicy(keep_recent_rounds=1, max_tokens=20_000)
+    en = _rounds("a", 9000)          # ~54k 字符 / ~13.5k token
+    assert select_compaction_range(en, policy) is None
+    # 字符口径对照:同文本在默认 hard_max_chars=24000 下会触发
+    assert select_compaction_range(en, CompactionPolicy(keep_recent_rounds=1)) is not None
+    cjk = _rounds("字", 9000)         # ~54k 字符 / ~54k token
+    rng = select_compaction_range(cjk, policy)
+    assert rng is not None
+    start, end = rng
+    assert cjk[start].role == "user" and cjk[end].role == "user"
+
+
+def test_context_token_budget_enforce() -> None:
+    """Context token 预算:硬裁剪按 token 估算丢最旧整轮,system 与最后一轮保留。"""
+    ctx = Context("sys", max_tokens=250, trim_on_add=False)
+    ctx.add(ChatMessage(role="user", content="OLD" + "a" * 397))       # 100 tok
+    ctx.add(ChatMessage(role="assistant", content="b" * 400))          # 100 tok
+    ctx.add(ChatMessage(role="user", content="NEW" + "c" * 397))       # 100 tok
+    ctx.add(ChatMessage(role="assistant", content="d" * 400))          # 100 tok
+    ctx.enforce_budget()
+    texts = [m.content for m in ctx.messages]
+    assert texts[0] == "sys"
+    assert not any(t.startswith("OLD") for t in texts)
+    assert any(t.startswith("NEW") for t in texts)
+
+
+def test_context_max_tokens_plumbing_and_validation() -> None:
+    """AgentCore 配置链:context_max_tokens 透传到 loop,负数被拒。"""
+    core = AgentCore(ScriptedModel(), context_max_tokens=5000)
+    assert core.context_max_tokens == 5000
+    assert core._loop.context_max_tokens == 5000
+    assert AgentCore(ScriptedModel()).context_max_tokens == 0
+    with pytest.raises(ValueError):
+        AgentCore(ScriptedModel(), context_max_tokens=-1)
