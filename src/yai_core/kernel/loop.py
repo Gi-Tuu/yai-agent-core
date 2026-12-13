@@ -106,6 +106,7 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         compaction_policy: CompactionPolicy | None = None,
         compaction_model: ModelProvider | None = None,
         context_max_chars: int = 24000,
+        context_max_tokens: int = 0,
         tier_policy: TierPolicy | None = None,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         on_diagnostic: DiagnosticSink | None = None,
@@ -150,6 +151,8 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         # 上下文字符预算：透传给每次运行新建的 Context。默认 24000（旧行为）；
         # 宿主接大窗口模型时调大，并与 CompactionPolicy 水位对齐。
         self.context_max_chars = context_max_chars
+        # 上下文 token 预算（>0 启用 token 口径，与字符预算互斥；见 Context.max_tokens）。
+        self.context_max_tokens = context_max_tokens
         # 成本·延迟感知选档：None（关闭）时执行轮恒走 standard（旧行为）；
         # 传入 TierPolicy 后按"该花才花"在规划/失败/后段升 strong。
         self.tier_policy = tier_policy
@@ -328,7 +331,15 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         """
         policy = self.compaction_policy
         if policy is not None:
-            if policy.hard_max_chars > ctx.max_chars:
+            if getattr(ctx, "max_tokens", 0) > 0:
+                # token 口径：宿主策略未给 max_tokens 时按 Context 预算 0.85 推导高水位；
+                # 给了但高于硬上限时按硬上限收紧（永远等不到触发的水位无意义）。
+                derived = policy.max_tokens or int(ctx.max_tokens * 0.85)
+                if derived > ctx.max_tokens:
+                    derived = ctx.max_tokens
+                if derived != policy.max_tokens:
+                    policy = replace(policy, max_tokens=derived)
+            elif policy.hard_max_chars > ctx.max_chars:
                 # 水位高于 Context 硬上限时永远等不到触发，按硬上限收紧。
                 policy = replace(policy, hard_max_chars=ctx.max_chars)
             compact_ev = await compact_context(

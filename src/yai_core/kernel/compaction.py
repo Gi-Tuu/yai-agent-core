@@ -21,8 +21,10 @@ from yai_core.diagnostics import (
 )
 from yai_core.kernel.context import (
     IMAGE_CONTEXT_COST_CHARS,
+    IMAGE_CONTEXT_COST_TOKENS,
     Context,
     message_cost,
+    message_cost_tokens,
 )
 from yai_core.types import AgentEvent, ChatMessage, EventType, parts_to_text
 
@@ -49,10 +51,15 @@ class CompactionPolicy:
     #: 并行摘要的段数：>1 时把待压缩的旧轮按轮首切成多段并发摘要，再按顺序拼接。
     #: 只影响墙钟时间，不影响保留策略；默认 1（与旧行为逐字一致）。
     parallel: int = 1
+    #: token 触发高水位：>0 启用 token 口径（成本走 message_cost_tokens 估算，
+    #: 触发阈值=max_tokens），此时 hard_max_chars 不参与判定；0（默认）= 字符口径旧行为。
+    max_tokens: int = 0
 
     def __post_init__(self) -> None:
         if isinstance(self.parallel, bool) or self.parallel < 1:
             raise ValueError("parallel 必须是 >=1 的整数")
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or self.max_tokens < 0:
+            raise ValueError("max_tokens 必须是 >=0 的整数")
 
     @classmethod
     def from_context_window(
@@ -63,6 +70,7 @@ class CompactionPolicy:
         hard_ratio: float = 0.6,
         target_ratio: float = 0.4,
         parallel: int = 1,
+        max_tokens: int = 0,
     ) -> CompactionPolicy:
         """按"会话工作区字符预算"按比例推算高/低水位（字符口径，不引入 tokenizer）。
 
@@ -88,6 +96,7 @@ class CompactionPolicy:
             target_chars=target,
             keep_recent_rounds=keep_recent_rounds,
             parallel=parallel,
+            max_tokens=max_tokens,
         )
 
 
@@ -101,6 +110,7 @@ def select_compaction_range(
     policy: CompactionPolicy,
     *,
     image_cost_chars: int = IMAGE_CONTEXT_COST_CHARS,
+    image_cost_tokens: int = IMAGE_CONTEXT_COST_TOKENS,
 ) -> tuple[int, int] | None:
     """确定要压成摘要的旧消息区间 ``[start, end)``；不需要 / 无法压缩返回 None。
 
@@ -111,8 +121,13 @@ def select_compaction_range(
     - 完整旧轮数不足（所有非 system 消息都落在 recent 窗口内）→ None，
       交给硬裁剪兜底。
     """
-    total = sum(message_cost(m, image_cost_chars=image_cost_chars) for m in messages)
-    if total <= policy.hard_max_chars:
+    if policy.max_tokens > 0:
+        total = sum(message_cost_tokens(m, image_cost_tokens=image_cost_tokens) for m in messages)
+        threshold = policy.max_tokens
+    else:
+        total = sum(message_cost(m, image_cost_chars=image_cost_chars) for m in messages)
+        threshold = policy.hard_max_chars
+    if total <= threshold:
         return None
     starts = user_round_starts(messages)
     if len(starts) <= policy.keep_recent_rounds:
@@ -194,7 +209,8 @@ async def compact_context(
     仍正常传播，不被这里的兜底吞掉。
     """
     rng = select_compaction_range(
-        ctx.messages, policy, image_cost_chars=ctx.image_cost_chars
+        ctx.messages, policy, image_cost_chars=ctx.image_cost_chars,
+        image_cost_tokens=getattr(ctx, "image_cost_tokens", IMAGE_CONTEXT_COST_TOKENS),
     )
     if rng is None:
         return None
