@@ -407,6 +407,7 @@ class SidecarServer:
                 max_iters=int(params.get("max_iters", 6)),
                 tool_result_char_limit=params.get("tool_result_char_limit", 16_000),
                 context_compaction=bool(params.get("context_compaction", False)),
+                context_max_chars=int(params.get("context_max_chars", 24000)),
                 model_timeout=params.get("model_timeout", 60.0),
                 tool_timeout=params.get("tool_timeout"),
             )

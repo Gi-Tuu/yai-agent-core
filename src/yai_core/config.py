@@ -103,6 +103,10 @@ class CoreConfig:
     max_clarify_rounds: int = 2
     full_schema_budget: int = 24
     context_compaction: bool | CompactionPolicy = False
+    # 单轮运行的上下文字符预算（Context.max_chars 同口径，字符仅是 token 的
+    # 代理量）：默认 24000（旧行为）；宿主接大窗口模型时可调大（如 160000），
+    # 须与 CompactionPolicy.hard_max_chars 对齐传入，否则硬裁剪仍按此值丢旧轮。
+    context_max_chars: int = 24000
     # 单个工具结果回灌进上下文前的字符上界（None=关闭）；默认值与
     # yai_core.tools.executor.DEFAULT_TOOL_RESULT_CHARS 对齐（16000）。
     tool_result_char_limit: int | None = 16_000
@@ -132,6 +136,8 @@ class CoreConfig:
             raise ValueError("strict_direct 必须是布尔值")
         if not isinstance(self.context_compaction, (bool, CompactionPolicy)):
             raise ValueError("context_compaction 只接受 False、True 或 CompactionPolicy")
+        if not _is_positive_int(self.context_max_chars):
+            raise ValueError("context_max_chars 必须是 >=1 的整数")
         if self.budget is not None and not isinstance(self.budget, Budget):
             raise ValueError("budget 必须是 yai_core.Budget 实例或 None")
         for label, value in (

@@ -125,6 +125,7 @@ async def run_astream(
     # 完整参数结构在 function-calling 的 tools 参数里按需注入，见 _react_cycle。
     ctx = Context(
         _SYSTEM_TEMPLATE.format(tools=loop.registry.catalog_text()),
+        max_chars=getattr(loop, "context_max_chars", 24000),
         # 压缩启用时推迟到模型调用前：先让压缩器看到完整旧轮，再硬裁剪兜底。
         trim_on_add=loop.compaction_policy is None,
     )
