@@ -661,3 +661,38 @@ def test_context_cost_counts_assistant_tool_call_arguments() -> None:
     # 参数体量计入后，含大参数的旧轮会被整轮裁掉，不会超限带进模型。
     assert ctx.total_chars() <= ctx.max_chars
     assert [m.role for m in ctx.messages] == ["system", "user"]
+
+
+# ---------- context_max_chars：大窗口预算透传（宿主接大窗口模型） ----------
+
+
+def test_context_max_chars_large_budget_preserves_history() -> None:
+    """调大预算后，超过旧默认 24000 的早期历史不再被硬裁剪。"""
+
+    async def scenario(*, budget: int | None):
+        memory = InMemoryStore()
+        await memory.append_history(
+            ChatMessage(role="user", content="EARLYMARKER " + "U" * 12000))
+        await memory.append_history(
+            ChatMessage(role="assistant", content="E" * 12000))
+        await memory.append_history(
+            ChatMessage(role="user", content="中期 " + "U" * 12000))
+        await memory.append_history(
+            ChatMessage(role="assistant", content="M" * 12000))
+        model = ScriptedModel([ModelResponse(content="答")])
+        kwargs = {} if budget is None else {"context_max_chars": budget}
+        core = AgentCore(model, memory=memory, **kwargs)
+        await core.run("你好")
+        sent = "\n".join(str(m.get("content", "")) for m in model.requests[0])
+        return sent, core.context_max_chars
+
+    sent_default, default_budget = asyncio.run(scenario(budget=None))
+    assert default_budget == 24000
+    assert "EARLYMARKER" not in sent_default       # 旧默认：早期轮被裁掉
+    sent_large, _ = asyncio.run(scenario(budget=200_000))
+    assert "EARLYMARKER" in sent_large             # 大预算：完整保留
+
+
+def test_context_max_chars_invalid_rejected() -> None:
+    with pytest.raises(ValueError):
+        AgentCore(ScriptedModel(), context_max_chars=0)

@@ -125,6 +125,7 @@ class AgentCore:
         on_feedback: FeedbackHook | None = None,
         context_compaction: bool | CompactionPolicy = False,
         compaction_model: ModelProvider | None = None,
+        context_max_chars: int = 24000,
         cost_aware: bool = True,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         tool_timeout: float | None = None,
@@ -165,6 +166,7 @@ class AgentCore:
             full_schema_budget=full_schema_budget,
             tool_result_char_limit=tool_result_char_limit,
             context_compaction=context_compaction,
+            context_max_chars=context_max_chars,
             cost_aware=cost_aware,
             model_timeout=model_timeout,
             tool_timeout=tool_timeout,
@@ -285,6 +287,7 @@ class AgentCore:
             compaction_policy=comp_policy,
             # 摘要专用模型：None 时压缩走主模型；可注入更便宜的小模型省钱。
             compaction_model=compaction_model,
+            context_max_chars=context_max_chars,
             # 成本·延迟感知选档：默认开启（该花才花）；cost_aware=False 时恒 standard。
             tier_policy=TierPolicy() if cost_aware else None,
             # 单次模型调用硬超时（秒）；None=关闭，交给模型客户端自身超时。
@@ -304,6 +307,7 @@ class AgentCore:
             host_state=self.host_state,
             tool_output_guard=tool_output_guard,
         )
+        self.context_max_chars = context_max_chars
         self.cost_aware = cost_aware
         self.model_timeout = model_timeout
         self.budget = budget

@@ -105,6 +105,7 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         meta_tools: Iterable[str] = (),
         compaction_policy: CompactionPolicy | None = None,
         compaction_model: ModelProvider | None = None,
+        context_max_chars: int = 24000,
         tier_policy: TierPolicy | None = None,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         on_diagnostic: DiagnosticSink | None = None,
@@ -146,6 +147,9 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         self.compaction_policy = compaction_policy
         # 摘要专用模型：None 时压缩走主模型；传入小模型则摘要改走它（省钱）。
         self.compaction_model = compaction_model
+        # 上下文字符预算：透传给每次运行新建的 Context。默认 24000（旧行为）；
+        # 宿主接大窗口模型时调大，并与 CompactionPolicy 水位对齐。
+        self.context_max_chars = context_max_chars
         # 成本·延迟感知选档：None（关闭）时执行轮恒走 standard（旧行为）；
         # 传入 TierPolicy 后按"该花才花"在规划/失败/后段升 strong。
         self.tier_policy = tier_policy
