@@ -127,6 +127,8 @@ class AgentCore:
         compaction_model: ModelProvider | None = None,
         context_max_chars: int = 24000,
         context_max_tokens: int = 0,
+        count_tools_in_budget: bool = False,
+        transient_at_tail: bool = False,
         cost_aware: bool = True,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         tool_timeout: float | None = None,
@@ -291,6 +293,8 @@ class AgentCore:
             compaction_model=compaction_model,
             context_max_chars=context_max_chars,
             context_max_tokens=context_max_tokens,
+            count_tools_in_budget=count_tools_in_budget,
+            transient_at_tail=transient_at_tail,
             # 成本·延迟感知选档：默认开启（该花才花）；cost_aware=False 时恒 standard。
             tier_policy=TierPolicy() if cost_aware else None,
             # 单次模型调用硬超时（秒）；None=关闭，交给模型客户端自身超时。

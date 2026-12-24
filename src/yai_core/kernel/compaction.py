@@ -112,6 +112,7 @@ def select_compaction_range(
     *,
     image_cost_chars: int = IMAGE_CONTEXT_COST_CHARS,
     image_cost_tokens: int = IMAGE_CONTEXT_COST_TOKENS,
+    extra_cost_tokens: int = 0,
 ) -> tuple[int, int] | None:
     """确定要压成摘要的旧消息区间 ``[start, end)``；不需要 / 无法压缩返回 None。
 
@@ -124,6 +125,7 @@ def select_compaction_range(
     """
     if policy.max_tokens > 0:
         total = sum(message_cost_tokens(m, image_cost_tokens=image_cost_tokens) for m in messages)
+        total += max(0, int(extra_cost_tokens or 0))
         threshold = policy.max_tokens
     else:
         total = sum(message_cost(m, image_cost_chars=image_cost_chars) for m in messages)
@@ -201,6 +203,7 @@ async def compact_context(
     *,
     timeout: float | None = None,
     on_diagnostic: DiagnosticSink | None = None,
+    extra_cost_tokens: int = 0,
 ) -> AgentEvent | None:
     """超预算时把旧轮摘要压缩；返回 ``CONTEXT_COMPACTED`` 事件，否则返回 None。
 
@@ -212,6 +215,7 @@ async def compact_context(
     rng = select_compaction_range(
         ctx.messages, policy, image_cost_chars=ctx.image_cost_chars,
         image_cost_tokens=getattr(ctx, "image_cost_tokens", IMAGE_CONTEXT_COST_TOKENS),
+        extra_cost_tokens=extra_cost_tokens,
     )
     if rng is None:
         return None
