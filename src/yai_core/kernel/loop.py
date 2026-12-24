@@ -155,8 +155,8 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         self.context_max_chars = context_max_chars
         # 上下文 token 预算（>0 启用 token 口径，与字符预算互斥；见 Context.max_tokens）。
         self.context_max_tokens = context_max_tokens
-        # 预算口径是否计入 tools JSON Schema 固定开销，以及瞬态状态是否放到消息尾部（保护前缀缓存）。
-        # 默认 False 保持上游历史行为不变，由宿主显式 opt-in。
+        # 预算口径是否计入 tools JSON Schema 固定开销，
+        # 以及瞬态状态是否放到消息尾部（保护前缀缓存）。默认 False 由宿主显式 opt-in。
         self.count_tools_in_budget = count_tools_in_budget
         self.transient_at_tail = transient_at_tail
         self._tools_overhead_tokens = 0
@@ -327,7 +327,10 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
             transient = transient + "\n\n" + anchor if transient else anchor
         if getattr(self, "count_tools_in_budget", False) and transient:
             from yai_core.kernel.context import estimate_tokens
-            ctx.overhead_tokens = int(getattr(self, "_tools_overhead_tokens", 0) or 0) + estimate_tokens(transient)
+
+            ctx.overhead_tokens = (
+                int(getattr(self, "_tools_overhead_tokens", 0) or 0) + estimate_tokens(transient)
+            )
         messages = ctx.llm_messages(
             multimodal=bool(getattr(self.model, "yai_multimodal", False)),
             transient_system=transient,

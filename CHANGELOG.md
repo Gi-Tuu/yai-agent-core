@@ -9,13 +9,27 @@
 
 ## [Unreleased]
 
+## [v0.62.8] - 2026-12-24
+
 ### Added
 
+- **经济上下文预算（默认关闭，宿主显式开启）**：`AgentCore` / `AgentLoop` 新增
+  `count_tools_in_budget=False` 与 `transient_at_tail=False` 参数；`Context` 新增
+  `overhead_tokens` 并计入 `budget_usage()` / `enforce_budget()`，`llm_messages` 支持
+  `transient_at_tail` 把临时系统提示挂到消息尾部保护前缀缓存；`select_compaction_range` /
+  `compact_context` 支持 `extra_cost_tokens`。
 - **Anthropic thinking 块回传**：`ModelResponse` / `ChatMessage` 新增可选字段
   `raw_content_blocks`；`AnthropicProvider` 把响应里的 `thinking` / `redacted_thinking`
   原样收下，`AgentLoop` 在下一轮 assistant 消息里带回，修复 thinking 模式下多轮工具调用
   报 `The content[].thinking in the thinking mode must be passed back to the API`。
   默认 `None`，纯文本会话输出逐字节不变；OpenAI 兼容路径发请求前剔除该内部键。
+- **`context_max_chars` 可配置**（PR #249）：宿主可按大窗口模型调大单轮上下文字符预算。
+- **`context_max_tokens` 可选 token 预算**（PR #250）：支持按估算 token 计量替代纯字符代理。
+
+### Tests
+
+- 新增 `tests/test_economic_context_budget.py`（4 项单测覆盖预算计入、压缩触发补偿与尾部注入位置）。
+- `uv lock --check`、ruff、mypy、全量 pytest 同口径门禁通过。
 
 ## [v0.62.7] - 2026-11-16
 

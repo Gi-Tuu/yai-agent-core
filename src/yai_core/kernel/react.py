@@ -83,8 +83,9 @@ async def run_react_cycle(
 
     for iteration in range(loop.max_iters):
         if getattr(loop, "count_tools_in_budget", False):
-            from yai_core.kernel.context import estimate_tokens
             import json as _json
+
+            from yai_core.kernel.context import estimate_tokens
             _t_cost = (
                 estimate_tokens(_json.dumps(tools_schema, ensure_ascii=False, default=str))
                 if tools_schema else 0
