@@ -115,6 +115,9 @@ class Context:
         self.image_cost_tokens = image_cost_tokens
         self.trim_on_add = trim_on_add
         self.messages: list[ChatMessage] = [ChatMessage(role="system", content=system_prompt)]
+        # 固定开销 token（如 tools JSON Schema、瞬态状态块）：不计入 messages 列表本身，
+        # 但超预算裁剪与压缩判定时由 budget_usage() 一并纳入（默认 0 保持旧口径）。
+        self.overhead_tokens: int = 0
 
     def add(self, message: ChatMessage) -> None:
         self.messages.append(message)
@@ -160,6 +163,11 @@ class Context:
         """当前全部消息在生效口径下的总量（触发压缩/裁剪用）。"""
         return sum(self._cost_of(m) for m in self.messages)
 
+    def budget_usage(self) -> int:
+        """消息总量 + 固定工具 schema/瞬态开销，用于真实窗口预算判定。"""
+        extra = int(self.overhead_tokens or 0) if self.max_tokens > 0 else 0
+        return self.total_cost() + max(0, extra)
+
     def enforce_budget(self) -> None:
         """硬裁剪：超预算时丢弃最旧的整轮历史；system 永留，至少保留最后一轮。
 
@@ -169,7 +177,7 @@ class Context:
         反向依赖 memory 包，这里保留一份私有实现，两处改动必须同步（第 13 章讲义）。
         候补边界之后没有新一轮时，宁可超预算也保留最后一轮（含其工具消息）。
         """
-        total = self.total_cost()
+        total = self.budget_usage()
         i = 1
         while total > self.budget and i < len(self.messages) - 1:
             total -= self._cost_of(self.messages[i])
@@ -185,7 +193,8 @@ class Context:
         self.messages = [self.messages[0], *self.messages[aligned:]]
 
     def llm_messages(
-        self, *, multimodal: bool = True, transient_system: str = ""
+        self, *, multimodal: bool = True, transient_system: str = "",
+        transient_at_tail: bool = False,
     ) -> list[dict]:
         """产出 OpenAI 兼容的消息字典列表。
 
@@ -197,14 +206,30 @@ class Context:
         插在基础 system 之后、历史之前，不写入 ``messages``，因此不会被压缩、
         持久化或下一轮沿用。
         """
+        tail_block = (
+            f"\n\n<runtime_state>\n{transient_system.strip()}\n</runtime_state>"
+            if transient_at_tail and transient_system.strip() else ""
+        )
         out: list[dict] = []
         for index, message in enumerate(self.messages):
             payload = message.to_llm_dict()
             if not multimodal and isinstance(payload.get("content"), list):
                 payload["content"] = flatten_content_blocks(payload["content"])
             out.append(payload)
-            if index == 0 and transient_system.strip() and message.role == "system":
+            if (
+                not tail_block and index == 0 and transient_system.strip()
+                and message.role == "system"
+            ):
                 out.append({"role": "system", "content": transient_system})
-        if transient_system.strip() and not out:
+        if tail_block and out:
+            last = out[-1]
+            content = last.get("content")
+            if isinstance(content, str):
+                last["content"] = content + tail_block
+            elif isinstance(content, list):
+                last["content"] = [*content, {"type": "text", "text": tail_block}]
+            else:
+                last["content"] = tail_block.lstrip()
+        elif transient_system.strip() and not out:
             out.append({"role": "system", "content": transient_system})
         return out

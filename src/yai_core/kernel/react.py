@@ -82,6 +82,15 @@ async def run_react_cycle(
     state = ReactState()
 
     for iteration in range(loop.max_iters):
+        if getattr(loop, "count_tools_in_budget", False):
+            from yai_core.kernel.context import estimate_tokens
+            import json as _json
+            _t_cost = (
+                estimate_tokens(_json.dumps(tools_schema, ensure_ascii=False, default=str))
+                if tools_schema else 0
+            )
+            loop._tools_overhead_tokens = _t_cost
+            ctx.overhead_tokens = _t_cost
         # 摘要压缩：超高水位时把旧轮压成摘要（最近完整轮保留），避免长对话
         # 硬裁剪丢失早期事实；压缩本身可观测，模型失败回退硬裁剪。
         async for compact_ev in loop._compact_before_model(ctx):

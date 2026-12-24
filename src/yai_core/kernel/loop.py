@@ -107,6 +107,8 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         compaction_model: ModelProvider | None = None,
         context_max_chars: int = 24000,
         context_max_tokens: int = 0,
+        count_tools_in_budget: bool = False,
+        transient_at_tail: bool = False,
         tier_policy: TierPolicy | None = None,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         on_diagnostic: DiagnosticSink | None = None,
@@ -153,6 +155,11 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         self.context_max_chars = context_max_chars
         # 上下文 token 预算（>0 启用 token 口径，与字符预算互斥；见 Context.max_tokens）。
         self.context_max_tokens = context_max_tokens
+        # 预算口径是否计入 tools JSON Schema 固定开销，以及瞬态状态是否放到消息尾部（保护前缀缓存）。
+        # 默认 False 保持上游历史行为不变，由宿主显式 opt-in。
+        self.count_tools_in_budget = count_tools_in_budget
+        self.transient_at_tail = transient_at_tail
+        self._tools_overhead_tokens = 0
         # 成本·延迟感知选档：None（关闭）时执行轮恒走 standard（旧行为）；
         # 传入 TierPolicy 后按"该花才花"在规划/失败/后段升 strong。
         self.tier_policy = tier_policy
@@ -283,6 +290,8 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         宿主状态是**瞬态**的：只塞进本次消息，不写回 ``ctx``；状态内容没变时
         不再重复发 ``HOST_STATE`` 事件，变化或首次注入时才发。
         """
+        if getattr(self, "count_tools_in_budget", False):
+            ctx.overhead_tokens = int(getattr(self, "_tools_overhead_tokens", 0) or 0)
         # 硬上限是最终安全网：启用压缩时 add 不再即时裁剪，这里保证任何模型调用
         # 都不超过 Context.max_chars（按轮首对齐，不会拆散工具配对）。
         ctx.enforce_budget()
@@ -316,9 +325,13 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
         ):
             anchor = f"【当前任务】{task[:500]}"
             transient = transient + "\n\n" + anchor if transient else anchor
+        if getattr(self, "count_tools_in_budget", False) and transient:
+            from yai_core.kernel.context import estimate_tokens
+            ctx.overhead_tokens = int(getattr(self, "_tools_overhead_tokens", 0) or 0) + estimate_tokens(transient)
         messages = ctx.llm_messages(
             multimodal=bool(getattr(self.model, "yai_multimodal", False)),
             transient_system=transient,
+            transient_at_tail=getattr(self, "transient_at_tail", False),
         )
         return messages, event
 
@@ -348,6 +361,7 @@ class AgentLoop(PlanningMixin, MetaToolRuntime):
                 policy,
                 timeout=self.model_timeout,
                 on_diagnostic=self._on_diagnostic,
+                extra_cost_tokens=int(getattr(ctx, "overhead_tokens", 0) or 0),
             )
             if compact_ev is not None:
                 yield compact_ev
