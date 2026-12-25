@@ -9,6 +9,19 @@
 
 ## [Unreleased]
 
+## [v0.62.9] - 2026-12-25
+
+### Fixed
+
+- **运行中宿主侧工具注册对模型不可见（schema 断链）**：`ReAct` 循环原先只在启动前取一次
+  `_focus_tool_schemas` 快照，仅在 Core 自带 meta-tool 发出 `TOOL_DISCOVERED` /
+  `CODE_TOOL_CREATED` 事件时才刷新 `tools_schema`。当宿主层（如 YoAi 的 `load_tools` /
+  `find_tools`）在工具执行后直接调用注册表注册外部工具时，工具已可执行，但下一轮发给
+  模型的 `tools` 列表里依然没有它，导致模型反复 `list_tools` / `find_tools` 直至耗尽轮数预算。
+- 修复方式：`ToolRegistry` 新增轻量 `schema_signature()`（工具名→版本号/描述摘要的稳定指纹），
+  `ReAct` 循环在每轮模型调用前检测签名变化；无聚焦限制时直接同步 `registry.llm_schemas()`，
+  有聚焦限制时仅保留仍存在的原聚焦项并追加新注册项、剔除已注销项，不破坏既有聚焦收敛行为。
+
 ## [v0.62.8] - 2026-12-24
 
 ### Added

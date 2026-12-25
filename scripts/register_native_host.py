@@ -311,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config",
         default=str(_DEFAULT_DIR / "bridge.json"),
-        help="Bridge 配置路径（默认 %LOCALAPPDATA%\\YAI\\bridge.json）",
+        help="Bridge 配置路径（默认 %%LOCALAPPDATA%%\\YAI\\bridge.json）",
     )
     parser.add_argument(
         "--manifest",

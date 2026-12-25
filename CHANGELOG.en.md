@@ -9,6 +9,7 @@ This file is a **version-level English summary** for international readers. Line
 | Version | Date | English summary |
 |---|---|---|
 | Unreleased | — | — |
+| [v0.62.9](docs/releases/v0.62.9.md) | 2026-12-25 | Sync model-visible `tools_schema` during ReAct loop when host-side code registers/unregisters tools directly on the registry (fixes external `load_tools` schemas never reaching the model). |
 | [v0.62.8](docs/releases/v0.62.8.md) | 2026-12-24 | Economic context budget (opt-in `count_tools_in_budget` including tool schemas in budget/compaction triggers) and cache-friendly `transient_at_tail` transient injection; configurable `context_max_chars` / `context_max_tokens`; Anthropic thinking blocks replayed across tool turns. |
 | [v0.45.0](docs/releases/v0.45.0.md) | 2026-11-14 | LoCoMo scoring upgrades: temporal date normalization and an LLM judge (answerable F1 0.387, judge 0.424). |
 | v0.45.1 | 2026-11-14 | English changelog, one-line English summaries for every historical release note, and an English document map. |

@@ -80,8 +80,30 @@ async def run_react_cycle(
     else:
         tools_schema, focused_names = None, None
     state = ReactState()
+    last_registry_sig = loop.registry.schema_signature() if use_tools else None
 
     for iteration in range(loop.max_iters):
+        if use_tools:
+            # 宿主侧在会话中途直接增删/重建 registry（如 load_tools / 工具路由裁剪）时，
+            # 内核的新注册事件队列感知不到，但下一轮发给模型的 tools_schema 必须同步，
+            # 否则模型看到「已装载」文本却没有对应 schema 可调，陷入重复查找死循环。
+            # 注意聚焦模式（focused_names 非 None）下只并入新增、剔除已删，不把被裁掉的全量塞回。
+            cur_sig = loop.registry.schema_signature()
+            if cur_sig != last_registry_sig:
+                cur_names = set(cur_sig[1])
+                if focused_names is None:
+                    tools_schema = loop.registry.llm_schemas()
+                else:
+                    prev_names = set(last_registry_sig[1])
+                    focused_names[:] = [
+                        n for n in focused_names if n in cur_names
+                    ] + [
+                        n for n in cur_sig[1] if n in cur_names and n not in prev_names
+                    ]
+                    tools_schema = loop._with_meta_schemas(
+                        loop.registry.schemas_for(focused_names)
+                    )
+                last_registry_sig = cur_sig
         if getattr(loop, "count_tools_in_budget", False):
             import json as _json
 
