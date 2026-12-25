@@ -39,6 +39,10 @@ class ToolRegistry:
     def has(self, name: str) -> bool:
         return name in self._tools
 
+    def schema_signature(self) -> tuple[int, tuple[str, ...]]:
+        """轻量可见工具签名：用于检测宿主在会话中途直接增删/重建 registry 后同步 schema。"""
+        return (len(self._tools), tuple(sorted(self._tools.keys())))
+
     def all(self) -> list[ToolSpec]:
         """内部存储视图：保持注册顺序（注册 / 注销 / 执行逻辑用，不做排序）。"""
         return list(self._tools.values())
