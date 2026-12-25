@@ -89,7 +89,7 @@ async def run_react_cycle(
             # 否则模型看到「已装载」文本却没有对应 schema 可调，陷入重复查找死循环。
             # 注意聚焦模式（focused_names 非 None）下只并入新增、剔除已删，不把被裁掉的全量塞回。
             cur_sig = loop.registry.schema_signature()
-            if cur_sig != last_registry_sig:
+            if last_registry_sig is not None and cur_sig != last_registry_sig:
                 cur_names = set(cur_sig[1])
                 if focused_names is None:
                     tools_schema = loop.registry.llm_schemas()
