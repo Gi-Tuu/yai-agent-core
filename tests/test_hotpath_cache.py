@@ -31,9 +31,16 @@ def test_estimate_tokens_cached_matches_reference() -> None:
 
 
 def test_message_cost_tokens_stable_across_repeats() -> None:
+    calls = [
+        {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "search", "arguments": '{"q":"年糕"}'},
+        }
+    ]
     msgs = [
         ChatMessage(role="user", content="请记住我养的猫叫年糕，今年三岁了。"),
-        ChatMessage(role="assistant", content="好的，年糕三岁。" * 80, tool_calls=[{"id": "c1", "type": "function", "function": {"name": "search", "arguments": '{"q":"年糕"}'}}]),
+        ChatMessage(role="assistant", content="好的，年糕三岁。" * 80, tool_calls=calls),
     ]
     first = [message_cost_tokens(m) for m in msgs]
     for _ in range(10):
