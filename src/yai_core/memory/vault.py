@@ -19,9 +19,11 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import tempfile
+from operator import mul as _mul
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -240,6 +242,7 @@ class MemoryVault:
         self._read_only = False
         # note_id -> 向量的懒缓存：新增 / 合并后该 id 缺失，下次 arecall 批量补算。
         self._vectors: dict[str, Sequence[float]] = {}
+        self._vector_norms: dict[str, float] = {}
         # 词法倒排索引（token -> note_id 集合），懒构建：任何写入后置 None，
         # 下次召回时重建。None 也表示"尚未构建"。
         self._lex_index: dict[str, set[str]] | None = None
@@ -434,6 +437,7 @@ class MemoryVault:
             duplicate.last_used_at = self._clock()
             # 合并可能改变正文标签 / 重要度，旧向量失效，下次语义召回时重算。
             self._vectors.pop(duplicate.id, None)
+            self._vector_norms.pop(duplicate.id, None)
             self._note_tokens.pop(duplicate.id, None)  # 标签变了，token 缓存失效。
             # 倒排增量维护：先摘旧 token，再按新状态挂回去（不必整表重建）。
             self._lex_remove(duplicate.id, old_tokens)
@@ -473,6 +477,7 @@ class MemoryVault:
                 del self._notes[index]
                 self._ids.discard(note_id)
                 self._vectors.pop(note_id, None)
+                self._vector_norms.pop(note_id, None)
                 self._note_tokens.pop(note_id, None)
                 # 记墓碑：本次落盘前若检测到外部修改，合并时不能让磁盘版本复活它。
                 self._forgotten_ids.add(note_id)
@@ -537,13 +542,27 @@ class MemoryVault:
         if await self._ensure_vectors():
             query_vector = await self._embed_query(query)
             if query_vector is not None:
+                q_len = len(query_vector)
+                q_norm = math.sqrt(sum(x * x for x in query_vector))
                 for note in self._notes:
                     if not self._matches_filters(note, kinds, tags):
                         continue
                     vector = self._vectors.get(note.id)
                     if vector is None:
                         continue
-                    sem = cosine_similarity(query_vector, vector)
+                    if q_len and len(vector) == q_len and q_norm > 0.0:
+                        norm = self._vector_norms.get(note.id)
+                        if norm is None:
+                            norm = math.sqrt(sum(x * x for x in vector))
+                            self._vector_norms[note.id] = norm
+                        if norm <= 0.0:
+                            sem = 0.0
+                        else:
+                            # 与 cosine_similarity 相同顺序累加与截断，结果完全一致但省去重复开方与索引开销
+                            sem = sum(map(_mul, query_vector, vector)) / (q_norm * norm)
+                            sem = 0.0 if sem < 0.0 else (1.0 if sem > 1.0 else sem)
+                    else:
+                        sem = cosine_similarity(query_vector, vector)
                     if sem >= SEMANTIC_RECALL_THRESHOLD:
                         sem_by_id[note.id] = sem
 
@@ -652,6 +671,7 @@ class MemoryVault:
         self._ids.difference_update(victim_ids)
         for victim_id in victim_ids:
             self._vectors.pop(victim_id, None)
+            self._vector_norms.pop(victim_id, None)
             self._note_tokens.pop(victim_id, None)
             self._forgotten_ids.add(victim_id)
         self._evicted_count += drop_count
@@ -698,10 +718,8 @@ class MemoryVault:
                 posting = index.get(token)
                 if posting:
                     candidate_ids |= posting
-        query_sets = (
-            frozenset(tokenize(canonicalize(query, DEFAULT_SYNONYM_GROUPS))[0]),
-            frozenset(tokenize(canonicalize(query, DEFAULT_SYNONYM_GROUPS))[1]),
-        )
+        q_uni, q_bi = tokenize(canonicalize(query, DEFAULT_SYNONYM_GROUPS))
+        query_sets = (frozenset(q_uni), frozenset(q_bi))
         ranked: list[tuple[MemoryNote, float]] = []
         for note in self._notes:  # 保持原遍历顺序，稳定排序的 tie-break 不变。
             if candidate_ids is not None and note.id not in candidate_ids:
@@ -1239,6 +1257,11 @@ class MemoryVault:
         self._vectors = {
             note_id: vector
             for note_id, vector in self._vectors.items()
+            if note_id in live_ids
+        }
+        self._vector_norms = {
+            note_id: norm
+            for note_id, norm in self._vector_norms.items()
             if note_id in live_ids
         }
         if self._max_notes is not None:

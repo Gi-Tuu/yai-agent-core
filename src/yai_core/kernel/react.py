@@ -81,6 +81,8 @@ async def run_react_cycle(
         tools_schema, focused_names = None, None
     state = ReactState()
     last_registry_sig = loop.registry.schema_signature() if use_tools else None
+    _tools_cost_schema_obj = None
+    _tools_cost_value = 0
 
     for iteration in range(loop.max_iters):
         if use_tools:
@@ -105,15 +107,20 @@ async def run_react_cycle(
                     )
                 last_registry_sig = cur_sig
         if getattr(loop, "count_tools_in_budget", False):
-            import json as _json
+            # tools_schema 只在注册表签名变化/聚焦切换时整体重建引用；引用不变则直接复用上次成本，
+            # 省去每轮一次完整 JSON dumps + 正则扫描（算出的 _t_cost 数值与原版完全相等）。
+            if tools_schema is not _tools_cost_schema_obj:
+                import json as _json
 
-            from yai_core.kernel.context import estimate_tokens
-            _t_cost = (
-                estimate_tokens(_json.dumps(tools_schema, ensure_ascii=False, default=str))
-                if tools_schema else 0
-            )
-            loop._tools_overhead_tokens = _t_cost
-            ctx.overhead_tokens = _t_cost
+                from yai_core.kernel.context import estimate_tokens
+                _t_cost = (
+                    estimate_tokens(_json.dumps(tools_schema, ensure_ascii=False, default=str))
+                    if tools_schema else 0
+                )
+                _tools_cost_schema_obj = tools_schema
+                _tools_cost_value = _t_cost
+            loop._tools_overhead_tokens = _tools_cost_value
+            ctx.overhead_tokens = _tools_cost_value
         # 摘要压缩：超高水位时把旧轮压成摘要（最近完整轮保留），避免长对话
         # 硬裁剪丢失早期事实；压缩本身可观测，模型失败回退硬裁剪。
         async for compact_ev in loop._compact_before_model(ctx):
