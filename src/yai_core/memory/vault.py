@@ -23,10 +23,10 @@ import math
 import os
 import shutil
 import tempfile
-from operator import mul as _mul
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from operator import mul as _mul
 from pathlib import Path
 from typing import Any
 
@@ -558,7 +558,7 @@ class MemoryVault:
                         if norm <= 0.0:
                             sem = 0.0
                         else:
-                            # 与 cosine_similarity 相同顺序累加与截断，结果完全一致但省去重复开方与索引开销
+                            # 与 cosine_similarity 相同顺序累加与截断：结果一致，省去重复开方
                             sem = sum(map(_mul, query_vector, vector)) / (q_norm * norm)
                             sem = 0.0 if sem < 0.0 else (1.0 if sem > 1.0 else sem)
                     else:

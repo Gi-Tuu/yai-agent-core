@@ -18,7 +18,11 @@ def _reference_estimate(text: str) -> int:
 
 def test_estimate_tokens_cached_matches_reference() -> None:
     rng = random.Random(7)
-    alphabet = list("abcdef0123456789 \n\t{}[]()=+-:;,") + list("你好世界数据结构与算法情感陪伴模型工具调用中文测试") + ["🙂", "🚀", "α", "β"]
+    alphabet = (
+        list("abcdef0123456789 \n\t{}[]()=+-:;,")
+        + list("你好世界数据结构与算法情感陪伴模型工具调用中文测试")
+        + ["🙂", "🚀", "α", "β"]
+    )
     samples = ["", "a", "中", "hello world"]
     for _ in range(600):
         samples.append("".join(rng.choice(alphabet) for _ in range(rng.randint(0, 400))))
