@@ -80,3 +80,6 @@ inbox/
 
 # 固定扩展 ID 私钥（绝不提交；自行离线保管）
 packaging/extension/extension-key.pem
+
+# 本地未跟踪归档台账（含未入库相对链接，不入库）
+/docs/项目台账-归档-20261114*.md
