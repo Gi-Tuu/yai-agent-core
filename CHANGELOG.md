@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## [v1.0.0] - 2026-12-30
+
+### Performance
+
+- `Context` / `estimate_tokens`：纯函数 token 估算增加有界 LRU 缓存（上限 16384 条），消除 `enforce_budget` 与摘要压缩选区对全部历史消息的重复正则扫描；不可哈希输入回退原计算路径，估算口径不变。
+- `ReAct`：开启 `count_tools_in_budget` 时，工具 schema 的 JSON 序列化与 token 估算按 `tools_schema` 对象引用缓存，仅在工具注册表签名/聚焦集合变化时重算，结果与原版一致。
+
 ## [v0.62.9] - 2026-12-25
 
 ### Fixed

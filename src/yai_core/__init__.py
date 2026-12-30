@@ -101,7 +101,7 @@ from yai_core.verification import (
     verify_run,
 )
 
-__version__ = "0.62.9"
+__version__ = "1.0.0"
 
 __all__ = [
     "AgentCore",

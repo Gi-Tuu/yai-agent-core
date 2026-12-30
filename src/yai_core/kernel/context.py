@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from functools import lru_cache
 
 from yai_core.types import (
     ChatMessage,
@@ -32,6 +33,19 @@ def estimate_tokens(text: str) -> int:
     """
     if not text:
         return 0
+    try:
+        return _estimate_tokens_cached(text)
+    except TypeError:
+        # 不可哈希的异常输入回退无缓存计算，保持与原版一致的行为。
+        cjk = len(_CJK_RE.findall(text))
+        other = len(text) - cjk
+        return cjk + (other + 3) // 4
+
+
+@lru_cache(maxsize=16384)
+def _estimate_tokens_cached(text: str) -> int:
+    # 纯函数：同一文本在上下文裁剪/压缩选区多轮求和中被重复扫描，
+    # 加有界 LRU 缓存消除每轮对全部历史消息的全量正则 findall（结果与原版逐位相等）。
     cjk = len(_CJK_RE.findall(text))
     other = len(text) - cjk
     return cjk + (other + 3) // 4
