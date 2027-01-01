@@ -1,5 +1,7 @@
 # 文档总索引（Document Map）
 
+[English](DOCUMENT_MAP.en.md) · **简体中文**
+
 > 回答"这个仓库有哪些文档、各管什么、以哪份为准"。能力做到什么程度看
 > [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md)；怎么读代码看
 > [`reading-guide.md`](reading-guide.md) 与 [`walkthrough/00-index.md`](walkthrough/00-index.md)。
@@ -19,7 +21,7 @@
 | [README.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/README.md) / [README.en.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/README.en.md) | 中 / 英 | 项目门面：定位、30 秒上手、核心能力、宿主示例 |
 | [CONTRIBUTING.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CONTRIBUTING.md) / [CONTRIBUTING.en.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CONTRIBUTING.en.md) | 中 / 英 | 贡献流程 + 维护者操作手册（发版、门禁） |
 | [SECURITY.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/SECURITY.md) / [SECURITY.zh-CN.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/SECURITY.zh-CN.md) | 英 / 中 | 安全政策：支持版本表、漏洞报告渠道（路径被测试钉住） |
-| [CHANGELOG.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CHANGELOG.md) | 中 | 逐版本变更（版本与变更事实的最终准绳） |
+| [CHANGELOG.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CHANGELOG.md) / [CHANGELOG.en.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CHANGELOG.en.md) | 中 / 英 | 逐版本变更（中文为最终准绳；英文为版本级摘要） |
 | [ROADMAP.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/ROADMAP.md) / [ROADMAP.en.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/ROADMAP.en.md) | 中 / 英 | 方向与边界：已完成各版本、候选、明确不做（英文为摘要版） |
 
 ## 二、docs/ 根层：架构与定位
@@ -32,7 +34,7 @@
 | [comparison.md](comparison.md) / [comparison.en.md](comparison.en.md) | 与五类同类产品的诚实对比（按类别、不点名，中英） |
 | [reading-guide.md](reading-guide.md) | 代码学习路线（7 站 + 小练习），与 walkthrough 配套 |
 | [BILINGUAL.md](BILINGUAL.md) | **双语文档覆盖与规则**：哪些文档有英文版、哪些按约定不翻译、新增翻译的步骤 |
-| DOCUMENT_MAP.md | 本文件：全部文档的总索引 |
+| DOCUMENT_MAP.md / [DOCUMENT_MAP.en.md](DOCUMENT_MAP.en.md) | 本文件：全部文档的总索引（中英） |
 
 ## 三、docs/evaluations/ —— 评测与证据（8 篇）
 
@@ -61,6 +63,8 @@
 | [federation.md](guides/federation.md) | **有向父子核设计稿**：产品生态里父核调子核、子核不可反调；协议 v1 / grant / 治理继承 |
 | [openapi-31-compat.md](guides/openapi-31-compat.md) | **OpenAPI 3.1 / JSON Schema 2020-12 兼容矩阵**：翻译规则、未翻译构造的 notes 与边界 |
 | [ag-ui.md](guides/ag-ui.md) | **AG-UI 1.0 适配器**：事件映射、SSE 帧、FastAPI 示例与边界 |
+| [mcp-registry.md](guides/mcp-registry.md) | **MCP Registry 只读发现**：搜索 API、构建配置、安全边界 |
+| [a2a-positioning.md](guides/a2a-positioning.md) | **A2A 1.0 定位**：有向父子核 ≠ Multi-Agent；宿主层适配器方案 |
 
 ## 五、docs/reports/ —— 时点报告（2 篇）
 
@@ -78,9 +82,9 @@
 [00-index.md](walkthrough/00-index.md) 是总览与分篇目录（01–56），仅中文、不翻译；
 构建 Word 讲义：`scripts/build_walkthrough_docx.py`（产物在 gitignore 的 `docs/exports/`）。
 
-## 八、docs/releases/ —— GitHub Release 正文源稿（21 篇）
+## 八、docs/releases/ —— GitHub Release 正文源稿（44 篇）
 
-v0.6.0 与 v0.10.0–v0.27.1 的人话版 Release 稿（v0.7–v0.9 无独立稿，当时未单独成稿）；
+v0.6.0 与 v0.10.0–v0.45.0 的人话版 Release 稿（v0.7–v0.9 无独立稿，当时未单独成稿）；每篇顶部带一行 **English summary**；
 唯一入口是 [CHANGELOG.md](https://github.com/Gi-Tuu/yai-agent-core/blob/main/CHANGELOG.md) 头部的 `docs/releases/` 链接，逐条变更以 CHANGELOG 为准。
 
 ## 九、其它子目录 README
@@ -94,6 +98,9 @@ v0.6.0 与 v0.10.0–v0.27.1 的人话版 Release 稿（v0.7–v0.9 无独立稿
 [examples/host_j_actual](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_j_actual/README.md) ·
 [examples/host_k_multimodal](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_k_multimodal/README.md) ·
 [examples/host_l_sidecar_node](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_l_sidecar_node/README.md) ·
+[examples/host_mcp_registry](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_mcp_registry/README.md) ·
+[examples/host_a2a_adapter](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_a2a_adapter/README.md) ·
+[examples/host_o_go_mcp](https://github.com/Gi-Tuu/yai-agent-core/blob/main/examples/host_o_go_mcp/README.md) ·
 [shell/desktop/fonts](https://github.com/Gi-Tuu/yai-agent-core/blob/main/shell/desktop/fonts/README.md)。
 
 仅仓库可见（**不在 sdist 白名单，只列名字不发链接**）：`packaging/extension/README.md`、

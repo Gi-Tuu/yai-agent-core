@@ -2,7 +2,7 @@
 
 [English](ROADMAP.en.md) · **简体中文**
 
-> 最后更新：2026-11-14（对应已发布版本 **v0.42.2**）。本路线图只记录**方向与边界**，不承诺具体日期；每个版本的实际范围以 [`CHANGELOG.md`](CHANGELOG.md) 与 GitHub Release 为准，逐行实现细节见 `docs/walkthrough/`。
+> 最后更新：2026-11-16（对应已发布版本 **v0.62.7**）。本路线图只记录**方向与边界**，不承诺具体日期；每个版本的实际范围以 [`CHANGELOG.md`](CHANGELOG.md) 与 GitHub Release 为准，逐行实现细节见 `docs/walkthrough/`。
 
 ## 愿景
 
@@ -465,6 +465,147 @@
 
 - 示例真实调用本地 `demo_fact` 工具，事件面板出现 `TOOL_CALL_*`；
 - 新增 `copilotkit-demo.yml`：`npm ci` + `npm run build` + dist 检查。
+
+### v0.42.3 — 演示 GIF（tag 2026-11-14，已完成）
+
+- 27 秒 / 2.2 MB：CopilotKit 聊天 + `TOOL_CALL_*` 事件 + Box 云桌面。
+- README 中英首屏与 Box 示例引用；真机截图 `docs/assets/box-desktop.png`。
+
+### v0.43.0 — LoCoMo 词法 vs BGE-M3（tag 2026-11-14，已完成）
+
+- 同一 1,973 条 QA：词法 R@5 0.3482 / MRR 0.2927；bge-m3 语义 0.5067 / 0.4081；
+  RRF 混合 0.5078 / **0.4361**。
+- 本机 CPU 8 线程 embed 96.9s；脚本 + 离线测试 + 中英文档。
+
+### v0.44.0 — LoCoMo 端到端问答（tag 2026-11-14，已完成）
+
+- bge-m3 top-5 + 真实模型（只依据片段回答）+ F1/EM；1,973 QA 无失败。
+- 可回答类（cat 1–4，n=1,527）：Recall@5 0.5568 / F1 0.3480 / EM 0.1932；
+  总耗时 368s（本机 CPU + API）。
+
+### v0.45.0 — LoCoMo 评分增强（tag 2026-11-14，已完成）
+
+- 时序归一化（按证据会话日期）：可回答类 F1 .3481 → .3872、EM .1932 → .2390；
+- LLM judge（同模型判语义等价）：可回答类 .4237；judge 1,973 次调用约 367s。
+
+### v0.45.1 — 英文化收尾（tag 2026-11-14，已完成）
+
+- `CHANGELOG.en.md`（47 个版本摘要）、44 篇 release notes 英文摘要、`DOCUMENT_MAP.en.md`。
+- 双语守卫覆盖 CHANGELOG / DOCUMENT_MAP / historical release notes；sdist 白名单同步。
+
+### v0.46.0 — Registry 发现 + A2A 定位（tag 2026-11-14，已完成）
+
+- MCP Registry 只读发现：搜索 `/v0/servers`、显式构建配置（HTTPS/变量/头校验），不自动安装/连接。
+- A2A 1.0 定位：明确不进内核、有向父子核 ≠ Multi-Agent，宿主层适配器方案。
+
+### v0.47.0 — A2A 宿主适配器 + Registry 接入（tag 2026-11-14，已完成）
+
+- A2A：极简 JSON-RPC 客户端 + `as_tool()`，离线假 server 走通一次 AgentCore 工具调用。
+- Registry：`connect.py` 显式 `--name` / `--call`，实测 `ai.realtimeapi/mcp` 的 `list_feeds`。
+
+### v0.48.0 — A2A 流式 + Registry 策略（tag 2026-11-14，已完成）
+
+- A2A：`stream(on_text=...)` 消费 SSE，`streaming=True` 时工具走流式聚合。
+- Registry：域名 allowlist、secret 默认值拒绝、`verify_entry` 验签钩子；CLI 默认要 allowlist。
+
+### v0.49.0 — A2A OAuth/push + Registry digest + 社区项（tag 2026-11-14，已完成）
+
+- A2A client-credentials OAuth、push 配置；Registry digest pinning；
+- #168 Go 示例、#169 离屏 QML 测试、#170 CONTRIBUTING 真机章节。
+
+### v0.50.0 — A2A OAuth 全流程 + Go CI（tag 2026-11-14，已完成）
+
+- authorization-code / device-code OAuth；token 缓存；11 例离线测试。
+- Go 示例可选 `go build` / `go vet` CI（首次运行通过）。
+- Registry 签名仍等 v0 统一字段；digest pin + 钩子不变。
+
+### v0.51.0 — A2A PKCE + worker flake（tag 2026-11-14，已完成）
+
+- authorization-code 默认 PKCE S256 + state 校验；
+- desktop worker-loop 就绪等待/超时放宽；新增 3 个 good-first issue（#220–#222）。
+
+### v0.52.0 — 深度审计修复（tag 2026-11-14，已完成）
+
+- Registry 最终 URL/allowlist 复核 + digest pin；tool_call id 防重；Desktop/Memory/MCP/Sidecar/Browser/Federation/Egress 加固。
+- 仍需后续：FastAPI 每会话 core、Federation subject 绑定、XFF 可信代理、composite 超时事件。
+
+### v0.53.0 — FastAPI 会话隔离 + Federation subject（tag 2026-11-14，已完成）
+
+- `/v1/agent/run` 按 session_id 使用独立 core；示例服务用独立记忆并复制已挂载工具面。
+- Federation 握手 subject 签入 grant；调用必须一致。
+
+### v0.54.0 — 审计剩余四项（tag 2026-11-14，已完成）
+
+- XFF 可信代理默认关闭；composite 在途 unknown 事件；AgentCore 重入明确报错；sidecar 断管终态保护。
+
+### v0.54.1 — 真实验证（tag 2026-11-14，已完成）
+
+- Go 示例改用 `go -C` 并实跑通过；真实 Chromium/Windows UIA/API 并发证据入库。
+
+### v0.55.0 — 多会话安全 + Federation fail-closed（tag 2026-11-14，已完成）
+
+- API Key/session 所有权隔离；活跃 session 引用计数保护。
+- Federation 强制 parent allowlist、token 级 quota、discovery 权限加固。
+- XFF CIDR、Mermaid 渲染、文档漂移修复。
+
+### v0.56.0 — per-parent token + session 工厂并行（tag 2026-11-14，已完成）
+
+- Federation per-parent token；discovery token 负责接入、parent_token 负责身份。
+- Session 工厂按 session 独立锁，慢工厂不再串行化所有新会话。
+
+### v0.57.0 — sidecar/composite 收尾（tag 2026-11-14，已完成）
+
+- Sidecar 用 `asyncio.wait` 有界收尾；超时返回 degraded，不提前抽走资源。
+- Composite 在途步骤补 TOOL_CALL + unknown 终态。
+
+### v0.58.0 — composite 收据 + sidecar 边界（tag 2026-11-14，已完成）
+
+- Composite 在途步骤补 ExecutionReceipt；收据链可校验。
+- Sidecar 明确“协程不可强杀，进程级 SIGTERM/KILL 才是最终兜底”。
+
+### v0.59.0 — 巨型模块拆分第一批（tag 2026-11-14，已完成）
+
+- types → receipts + governance；vault → note/storage_lock/tools/constants。
+- 旧导入路径全部 re-export；行为不变。
+
+### v0.60.0 — 巨型模块拆分第二批（tag 2026-11-14，已完成）
+
+- loop protocol / executor result / composite 执行拆出。
+- loop 与 executor 剩余耦合部分留给第三批。
+
+### v0.61.0 — Native Bridge 拆分（tag 2026-11-14，已完成）
+
+- bridge_errors / framing 拆出；旧导入 re-export。
+- 下一步：loop 的 planning/react 状态对象抽取。
+
+### v0.62.0 — AgentLoop 规划拆分（tag 2026-11-15，已完成）
+
+- 规划/发现/schema 聚焦拆到 PlanningMixin；loop 68.0→58.9KB。
+
+### v0.62.1 — ReAct/幂等状态对象（tag 2026-11-15，已完成）
+
+- ReActState + run_react_cycle；IdempotencyCache。
+- 版本策略：后续结构重构走 0.62.X patch 线，不再连续抬 minor。
+
+### v0.62.2 — astream 状态对象（tag 2026-11-15，已完成）
+
+- AstStreamState + run_astream；loop 48.0→37.6KB。
+- 继续 0.62.X patch 线。
+
+### v0.62.3 — 幂等重放拆分（tag 2026-11-15，已完成）
+
+- `_lookup_cache` / `_CacheLookup` → `tools/cache_lookup.py`；executor 50.7→47.8KB。
+- 继续 0.62.X patch 线。
+
+### v0.62.4 — 预览/准入拆分（tag 2026-11-15，已完成）
+
+- preview/admission 拆出；executor 46.7→41.0KB。
+- 继续 0.62.X patch 线。
+
+### v0.62.5 — Native Bridge 配置拆分（tag 2026-11-15，已完成）
+
+- bridge_config / ConfigLockError 拆出；native 44.0→33.6KB。
+- 继续 0.62.X patch 线。
 
 ## 下一步
 

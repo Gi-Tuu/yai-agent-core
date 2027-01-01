@@ -8,7 +8,7 @@
 [![AgentRank](https://agentrank-ai.com/api/v1/badge/Gi-Tuu--yai-agent-core)](https://agentrank-ai.com/tool/Gi-Tuu--yai-agent-core/?utm_source=badge&utm_medium=readme&utm_campaign=agentrank_badge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Version](https://img.shields.io/badge/version-v0.42.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](CHANGELOG.md)
 [![Kernel](https://img.shields.io/badge/kernel-0%20third%20party%20deps-c0392b)](pyproject.toml)
 
 <p align="center"><b>Give every piece of software a thinking heart.</b></p>
@@ -25,6 +25,12 @@
 <p align="center"><b>One floating window is one digital employee.</b> Chat is the main surface; the reasoning
 chain and tool calls collapse into "Process · N steps". Routing, capability gaps, newly discovered tools
 flying in, and approval cards are all driven by real kernel events. All data shown is fictional.</p>
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="27-second demo: CopilotKit chat → AG-UI events → Box cloud desktop" width="760">
+</p>
+
+<p align="center"><b>27 seconds, end to end</b>: CopilotKit chat → AG-UI events (including TOOL_CALL_*) → a Box cloud desktop driven over MCP.</p>
 
 ## Running in 30 seconds
 
@@ -255,6 +261,9 @@ policy**; the kernel's default policy allows everything.</p>
 | 13 | `host_ag_ui_sse` | AG-UI 1.0 SSE host: FastAPI translates YAI's event stream into the standard frontend protocol |
 | 14 | `host_ag_ui_copilotkit` | Real CopilotKit v2 frontend: Runtime → HttpAgent → YAI `/agent` (with a tool call + npm build CI) |
 | 15 | `host_box_mcp` | Box by Simular cloud desktop: MCP exposes 36 shell/browser/computer tools (real-machine smoke) |
+| 16 | `host_mcp_registry` | Official MCP Registry read-only discovery: search + explicit connect + explicit call (no auto-install/connect) |
+| 17 | `host_a2a_adapter` | Host-layer A2A adapter: remote agent → ToolSpec (SSE / OAuth / push configs, with an offline fake server) |
+| 18 | `host_o_go_mcp` | Go host over MCP: minimal Go stdio server + Python AgentCore call (exit 2 without Go; optional `go build` CI) |
 
 > Directory names keep their historical letters (a/c/d/e/f/g/i/j/k/l) and are not reordered by learning
 > sequence, so they stay consistent with the docs and walkthrough paths.
@@ -338,7 +347,40 @@ Prebuilt self-hosted image: `ghcr.io/gi-tuu/yai-agent-core:latest` (built on tag
   on Python 3.11**, and 12 → 0 broken links inside the sdist; Releases now upload provenance assets
 - **v0.23.0 (done)**: making "verifiable on the spot" part of the repo — `demo_governance_loop.py` runs the whole governance loop in one command, `check_all.py` runs every gate in one command, and `docs/IMPLEMENTATION_STATUS.md` indexes capabilities against evidence; the desktop nebula's particle count is now configurable (`ui/nebulaParticles`, default 260)
 - **v0.25.0 (done)**: production-readiness batch — 8-finding hardening, egress boundaries, secure defaults, sidecar identity pinning, AgentDojo repeat sampling & multi-attack, production host example; v0.24.0 brought trust in three layers — prompt caching (Anthropic input cost), tool output treated as untrusted data with an offline injection regression suite, execution-receipt hash chaining and **permission denials as visible events**; plus parallel compaction and a task anchor for long sessions
-- **v0.42.2 (done, current release)**: a real tool call in the CopilotKit demo + npm build CI (`npm ci` / `npm run build`)
+- **v1.0.0 (done, current release)**: first 1.0 milestone release rolling up the accumulated Unreleased features plus hot-path token cost / tool-schema budget cost caching in Context and ReAct
+- **v0.62.9 (done)**: fix stale tool schemas after host-side runtime tool registration/unregistration (e.g. a host `load_tools` loading external MCP tools) by syncing `tools_schema` via registry `schema_signature()` before each model call while preserving the active focused set
+- **v0.62.8 (done)**: economic context budget (tool schemas counted in budget) and cache-friendly tail transient injection, configurable `context_max_chars` / `context_max_tokens` budgets, Anthropic thinking block replay across tool turns
+- **v0.62.7 (done)**: installable sidecar entrypoint `yai-core-server` (0 tools by default, opt-in writes, `/v1/shutdown`)
+- **v0.62.6 (done)**: M7 Core run context / cancel
+- **v0.62.5**: Native Bridge config extraction (patch on 0.62)
+- **v0.62.4 (done)**: preview + admission extraction
+- **v0.62.3 (done)**: idempotent replay/cache lookup extraction
+- **v0.62.2 (done)**: AstStream state object + astream extraction
+- **v0.62.1 (done)**: ReAct state object + idempotency cache extraction
+- **v0.62.0 (done)**: planning/discovery/schema-focus moved into `PlanningMixin`
+- **v0.61.0 (done)**: Native Bridge split (`bridge_errors`, `framing`)
+- **v0.60.0 (done)**: second split (loop protocol helpers, executor result helpers, composite execution)
+- **v0.59.0 (done)**: first structural split of giant modules (`types`, `memory/vault`) with compatibility re-exports
+- **v0.58.0 (done)**: in-flight composite receipt and an explicit sidecar force-termination boundary
+- **v0.57.0 (done)**: bounded sidecar cleanup with degraded result, and a composite in-flight TOOL_CALL event
+- **v0.56.0 (done)**: federation per-parent tokens and parallel session-core creation
+- **v0.55.0 (done)**: API key/session ownership + active-session protection, fail-closed federation allowlist, CIDR trusted proxies, Mermaid rendering
+- **v0.54.1 (done)**: real Go run fix, plus real Chromium / Windows UIA / API concurrency evidence
+- **v0.54.0 (done)**: remaining audit items — trusted-proxy XFF, composite in-flight event, AgentCore reentry guard, sidecar broken-pipe cleanup
+- **v0.53.0 (done)**: FastAPI per-session cores (`session_id` / `core_factory`) and federation subject binding in the signed grant
+- **v0.52.0 (done)**: deep-audit hardening (registry host revalidation, tool-call ID guards, desktop shutdown/memory durability, MCP/sidecar/browser/federation/egress)
+- **v0.51.0 (done)**: A2A PKCE + state validation, and a desktop worker-loop flake fix
+- **v0.50.0 (done)**: A2A authorization-code / device-code OAuth and an optional `go build` CI for the Go example
+- **v0.49.0 (done)**: A2A OAuth2/push, Registry digest pinning, a Go example, an offscreen QML test, and real-machine CONTRIBUTING docs
+- **v0.48.0 (done)**: A2A SSE streaming and a Registry trust policy (domain allowlist / secret defaults rejected / verifier hook)
+- **v0.47.0 (done)**: a host-layer A2A adapter example (remote agent → ToolSpec) and an explicit Registry connect/call example
+- **v0.46.0 (done)**: read-only MCP Registry discovery (search + explicit config) and an A2A 1.0 positioning document (no Multi-Agent in the kernel)
+- **v0.45.1 (done)**: English changelog, one-line English summaries for all 44 release notes, and an English document map
+- **v0.45.0 (done)**: LoCoMo scoring upgrades (temporal F1 0.387 / LLM judge 0.424)
+- **v0.44.0 (done)**: LoCoMo end-to-end memory QA (BGE-M3 + real model; answerable F1 0.348 / EM 0.193)
+- **v0.43.0 (done)**: LoCoMo lexical vs BGE-M3 semantic comparison (R@5 0.3482 → 0.5067; hybrid MRR 0.4361)
+- **v0.42.3 (done)**: a 27-second demo GIF (CopilotKit → AG-UI events → Box cloud desktop) + a Box real-machine screenshot
+- **v0.42.2 (done)**: a real tool call in the CopilotKit demo + npm build CI (`npm ci` / `npm run build`)
 - **v0.42.1 (done)**: Box computer-use acceptance A–D (read screen / GUI typing / browser write / cleanup, all PASS on real machine)
 - **v0.42.0 (done)**: **Box by Simular real-machine integration** (36 MCP tools: cloud shell / Chrome / computer; verified `absent → running → shell → example.com`)
 - **v0.41.0 (done)**: a **real CopilotKit v2 frontend demo** (CopilotKit Runtime → HttpAgent → YAI `/agent`, AG-UI SSE verified end-to-end, with screenshots)

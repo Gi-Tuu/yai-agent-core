@@ -17,8 +17,12 @@
   `LinkChild`（父核侧长连接、请求多路复用）；握手签发 **HMAC grant**（密钥只在子核进程内）；
   支持 `health` / `tools.list` / `tools.call`；跨进程调用把调用链注入环检测；超时 / 断连 / 非法 grant
   一律失败关闭。
+  `ChildServer` 现在**必须**配置 `parent_tools` 父核/工具白名单；仅本地演示可显式
+  `allow_any_parent=True`。subject 只作为签名声明，身份认证仍依赖 token；
+  需要逐 parent 身份时可配置 `parent_tokens={"atm": "..."}`，握手必须携带
+  `parent_token`（`LinkChild.connect(..., parent_token=...)` / `ManagedChild(..., parent_token=...)`）。
 - **Phase 3（生态运维）**：父核 `refresh_child()` 支持 manifest 热更新（IPC 侧配合
-  `federation.tools.list` 的 `manifest_version`）；`ChildServer(edge_quota_per_minute=...)` 每 edge
+  `federation.tools.list` 的 `manifest_version`）；`ChildServer(edge_quota_per_minute=...)` 按 token/服务
   滑动窗口限流；父核 `register_child(max_calls=...)` + `edge_stats()` 统计调用/失败/耗时；
   `ManagedChild` 托管子进程（拉起 → 等发现文件 → 连接 → 重连 / 停止）。
 - **Phase 3 尾项**：
@@ -41,7 +45,8 @@
 | 传输 | `127.0.0.1` 随机端口，NDJSON 每行一条 JSON-RPC 2.0 消息，单条 ≤ 1 MiB |
 | 发现文件 | `<data>/yai-federation/<node_id>.json`：protocol / node_id / child_id / host / port / token / pid，权限 0600（Windows 上 chmod 语义受限，见 `_noop_chmod`） |
 | 握手 | `federation.handshake`：校验协议版本 + token + 父核允许列表 → 返回 manifest 子集 + HMAC grant |
-| 调用 | `federation.tools.call`：校验 grant 签名 / 过期 / 工具子集 / 子核身份；`deadline_ms` 可选 |
+| 调用 | `federation.tools.call`：校验 grant 签名 / 过期 / 工具子集 / 子核身份 / 绑定 subject；`deadline_ms` 可选 |
+| Subject | 握手携带 `subject` 并签入 grant；调用时必须一致。未绑定 subject 的 grant 拒绝携带 subject 的调用 |
 | 健康 | `federation.health`：进程存活 + 子核身份 + 协议版本 + 工具数 |
 | 错误 | `grant_invalid` / `protocol_error` / `deadline_exceeded` / 连接断开 → 父核侧 `ChildUnavailable` 或工具失败回流 |
 
