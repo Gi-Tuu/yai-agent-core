@@ -20,7 +20,7 @@ Observe the difference between the two hosts' output: **the same Core code is un
 
 ## 0.5 Order of the example hosts (when you want to look at examples directly)
 
-The 11 example hosts (including 1 production shape) go from shallow to deep (consistent with README and IMPLEMENTATION_STATUS):
+The 11 example hosts below (including 1 production shape) go from shallow to deep and form the main learning line:
 
 1. `host_a_notes` — minimal integration: ordinary functions automatically become tools
 2. `host_c_companion` — changing the domain changes the job (AI companion / AMBRACE rehearsal)
@@ -35,6 +35,8 @@ The 11 example hosts (including 1 production shape) go from shallow to deep (con
 11. `host_production` — production shape: a complete host with API Key auth / rate limiting / readiness probe
 
 > Directory names keep their historical numbering (a/c/d/e/f/g/i/j/k/l) and `host_production`; they are not reordered to follow the learning order, so that paths stay consistent with the material of each release and with the walkthrough.
+
+The README example table also lists the topic-specific examples added in later versions (directed parent-child federation, AG-UI, Box MCP, MCP Registry, A2A, Go / Java MCP hosts); read those with their own guides — they are not part of this line.
 
 ## 1. Recommended reading order (7 stops)
 

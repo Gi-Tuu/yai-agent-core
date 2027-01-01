@@ -18,7 +18,7 @@ cd "E:\Competition\YAI Agent Core"
 
 ## 0.5 示例宿主顺序（想直接看 examples 时）
 
-11 个示例宿主（含 1 个生产形态）由浅入深（与 README、IMPLEMENTATION_STATUS 口径一致）：
+下面 11 个示例宿主（含 1 个生产形态）由浅入深，是学习主线：
 
 1. `host_a_notes` —— 最小接入：普通函数自动变工具
 2. `host_c_companion` —— 换领域即换岗位（AI 陪伴 / AMBRACE 预演）
@@ -33,6 +33,8 @@ cd "E:\Competition\YAI Agent Core"
 11. `host_production` —— 生产形态：API Key 鉴权 / 限流 / 就绪探针的完整宿主
 
 > 目录名保留历史编号（a/c/d/e/f/g/i/j/k/l）与 `host_production`，不随学习顺序重排，以便与各版材料、讲义里的路径一致。
+
+README 的示例表还列有后续版本新增的专项示例（有向父子核联邦、AG-UI、Box MCP、MCP Registry、A2A、Go / Java MCP 宿主），按各自的指南阅读，不在这条主线里。
 
 ## 1. 推荐阅读顺序（7 站）
 
