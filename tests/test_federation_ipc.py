@@ -16,6 +16,7 @@ from shell.federation import (
     ChildCore,
     ChildServer,
     CoreGrant,
+    DiscoveryInfo,
     Federation,
     GrantDenied,
     LinkChild,
@@ -56,7 +57,12 @@ def _document_child():
 
 def _server(tmp_path: Path, child, *, parent_tools=None) -> ChildServer:
     """parent_tools=None = 任何能出示 token 的父核都接受（仅用于测试/演示）。"""
-    return ChildServer(child, discovery_dir=tmp_path, parent_tools=parent_tools)
+    return ChildServer(
+        child,
+        discovery_dir=tmp_path,
+        parent_tools=parent_tools,
+        allow_any_parent=parent_tools is None,
+    )
 
 
 def _grant(link: LinkChild, tools) -> CoreGrant:
@@ -246,3 +252,96 @@ def test_ipc_demo_runs_two_processes_offline() -> None:
     assert "[IPC] 连上子核 doc" in output
     assert "[IPC] 调用成功" in output
     assert "子核退出后调用失败（预期）" in output
+
+
+def test_subject_is_bound_to_handshake_grant(tmp_path: Path) -> None:
+    child, written = _document_child()
+
+    async def main():
+        server = _server(tmp_path, child)
+        await server.start()
+        link = await LinkChild.connect(
+            server.discovery_path,
+            parent_id="atm",
+            subject={"id": "alice"},
+        )
+        try:
+            grant = CoreGrant(
+                edge="atm->doc",
+                child_id=link.child_id,
+                tools=frozenset({"add_entry"}),
+                subject={"id": "alice"},
+            )
+            ok = await link.call(
+                "add_entry",
+                {"title": "alice 的记录"},
+                grant=grant,
+                subject={"id": "alice"},
+            )
+            with pytest.raises(GrantDenied):
+                await link.call(
+                    "add_entry",
+                    {"title": "bob 的记录"},
+                    grant=grant,
+                    subject={"id": "bob"},
+                )
+            return ok
+        finally:
+            await link.close()
+            await server.stop()
+
+    result = asyncio.run(main())
+    assert result["ok"] is True
+    assert written == [("alice 的记录", "")]
+
+
+def test_child_server_requires_explicit_parent_allowlist() -> None:
+    child, _written = _document_child()
+    with pytest.raises(ValueError, match="parent_tools"):
+        ChildServer(child)
+
+
+def test_discovery_rejects_path_traversal(tmp_path: Path) -> None:
+    info = DiscoveryInfo(
+        node_id="../escape",
+        child_id="x@1",
+        host="127.0.0.1",
+        port=1,
+        token="t",
+        pid=1,
+    )
+    with pytest.raises(ValueError, match="node_id"):
+        info.write(tmp_path)
+
+
+def test_parent_tokens_are_required_per_parent(tmp_path: Path) -> None:
+    child, _written = _document_child()
+
+    async def main() -> None:
+        server = ChildServer(
+            child,
+            discovery_dir=tmp_path,
+            parent_tools={"p1": frozenset({"add_entry"})},
+            parent_tokens={"p1": "tok-p1"},
+        )
+        await server.start()
+        link = await LinkChild.connect(
+            server.discovery_path,
+            parent_id="p1",
+            parent_token="tok-p1",
+        )
+        await link.close()
+        with pytest.raises(GrantDenied):
+            await LinkChild.connect(
+                server.discovery_path,
+                parent_id="p1",
+                parent_token="wrong",
+            )
+        with pytest.raises(GrantDenied):
+            await LinkChild.connect(
+                server.discovery_path,
+                parent_id="p1",
+            )
+        await server.stop()
+
+    asyncio.run(main())

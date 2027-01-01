@@ -19,6 +19,9 @@ docs_dir: docs
 site_dir: site
 use_directory_urls: true
 
+extra_javascript:
+  - javascripts/mermaid.js
+
 theme:
   name: material
   language: zh
@@ -60,7 +63,11 @@ markdown_extensions:
           case: lower
   - pymdownx.details
   - pymdownx.highlight
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.tabbed:
       alternate_style: true
 
@@ -83,6 +90,8 @@ nav:
       - 有向父子核（设计稿）: guides/federation.md
       - OpenAPI 3.1 兼容矩阵: guides/openapi-31-compat.md
       - AG-UI 前端适配: guides/ag-ui.md
+      - MCP Registry 发现: guides/mcp-registry.md
+      - A2A 1.0 定位: guides/a2a-positioning.md
   - 评测与证据:
       - 记忆质量: evaluations/memory-evaluation.md
       - AgentDojo 注入评测: evaluations/agentdojo-evaluation.md
@@ -106,6 +115,7 @@ nav:
       - Architecture: architecture.en.md
       - Comparison: comparison.en.md
       - Reading guide: reading-guide.en.md
+      - Document map: DOCUMENT_MAP.en.md
       - Guides:
           - Production permissions: guides/production-permissions.en.md
           - Deployment guide: guides/demo-deployment.en.md
@@ -117,6 +127,8 @@ nav:
           - Directed federation: guides/federation.en.md
           - OpenAPI 3.1 compatibility: guides/openapi-31-compat.en.md
           - AG-UI adapter: guides/ag-ui.en.md
+          - MCP Registry discovery: guides/mcp-registry.en.md
+          - A2A 1.0 positioning: guides/a2a-positioning.en.md
       - Evaluations and evidence:
           - Memory evaluation: evaluations/memory-evaluation.en.md
           - Browser task E2E: evaluations/browser-task-e2e.en.md

@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 import secrets
+import tempfile
 import time
 from collections import deque
 from collections.abc import Iterable
@@ -30,6 +31,7 @@ from shell.federation.parent import _CALL_CHAIN
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 1 << 20  # 单条消息上限 1 MiB
 DEFAULT_GRANT_TTL = 3600.0
+MAX_CALL_CHAIN = 16
 
 
 class FederationProtocolError(RuntimeError):
@@ -87,14 +89,33 @@ class DiscoveryInfo:
         )
 
     def write(self, directory: Path) -> Path:
-        directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{self.node_id}.json"
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False), encoding="utf-8")
+        # node_id 是文件名的一部分：拒绝路径分隔符 / 点段，避免写出目录。
+        if (
+            not self.node_id
+            or self.node_id in {".", ".."}
+            or ".." in self.node_id
+            or any(sep in self.node_id for sep in ("/", "\\"))
+        ):
+            raise ValueError(f"非法 node_id：{self.node_id!r}")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        # Windows：chmod 语义受限，这里不做虚假承诺；文件仍在用户数据目录下。
-        os.replace(tmp, path)
+            os.chmod(directory, 0o700)
+        path = directory / f"{self.node_id}.json"
+        payload = json.dumps(self.to_dict(), ensure_ascii=False).encode("utf-8")
+        # 先以 0600 创建临时文件再写：避免 write_text 默认权限的读取窗口。
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(directory), prefix=f".{self.node_id}-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, path)
+        finally:
+            if os.path.exists(tmp_name):
+                with _suppress():
+                    os.remove(tmp_name)
         return path
 
     @classmethod
@@ -118,11 +139,33 @@ class ChildServer:
         *,
         discovery_dir: Path | None = None,
         parent_tools: dict[str, Iterable[str]] | None = None,
+        parent_tokens: dict[str, str] | None = None,
+        allow_any_parent: bool = False,
         grant_ttl: float = DEFAULT_GRANT_TTL,
         edge_quota_per_minute: int | None = 60,
     ) -> None:
         if grant_ttl <= 0:
             raise ValueError("grant_ttl 必须为正数")
+        if parent_tools is None and not allow_any_parent:
+            raise ValueError(
+                "parent_tools 不能为空：请配置允许的父核/工具白名单；"
+                "仅开发演示可显式 allow_any_parent=True"
+            )
+        if parent_tokens is not None:
+            if not parent_tokens or not all(
+                isinstance(parent_id, str)
+                and parent_id.strip()
+                and isinstance(token, str)
+                and token.strip()
+                for parent_id, token in parent_tokens.items()
+            ):
+                raise ValueError("parent_tokens 必须是非空的 parent_id -> token 映射")
+            if parent_tools is not None:
+                unknown_parents = set(parent_tokens) - set(parent_tools)
+                if unknown_parents:
+                    raise ValueError(
+                        f"parent_tokens 包含 parent_tools 之外的父核：{sorted(unknown_parents)}"
+                    )
         if edge_quota_per_minute is not None and (
             isinstance(edge_quota_per_minute, bool)
             or not isinstance(edge_quota_per_minute, int)
@@ -135,6 +178,11 @@ class ChildServer:
             None
             if parent_tools is None
             else {key: frozenset(value) for key, value in parent_tools.items()}
+        )
+        self._parent_tokens = (
+            None
+            if parent_tokens is None
+            else {key: value for key, value in parent_tokens.items()}
         )
         self.grant_ttl = float(grant_ttl)
         self.edge_quota_per_minute = edge_quota_per_minute
@@ -261,6 +309,7 @@ class ChildServer:
         parent_id = str(params.get("parent_id") or "").strip()
         if not parent_id:
             raise FederationProtocolError("handshake 缺少 parent_id")
+        self._check_parent_token(parent_id, params.get("parent_token"))
         manifest = self.child.manifest()
         requested = params.get("tools")
         if requested is not None and (
@@ -292,6 +341,7 @@ class ChildServer:
             "edge": f"{parent_id}->{self.child.node_id}",
             "child_id": self.child.child_id,
             "tools": ["*"] if wildcard else sorted(granted),
+            "subject": params.get("subject"),
             "exp": expires_at,
         }
         grant = {"payload": payload, "sig": _sign(self._secret, payload)}
@@ -335,17 +385,32 @@ class ChildServer:
         wildcard = "*" in payload["tools"]
         if not wildcard and tool not in payload["tools"]:
             raise GrantDenied(f"工具 {tool!r} 不在 grant 子集内")
-        self._check_edge_quota(str(payload["edge"]))
+        self._check_edge_quota("token:" + self._token)
         manifest = self.child.manifest()
         if tool not in manifest:
             raise GrantDenied(f"子核当前没有工具 {tool!r}")
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):
             raise FederationProtocolError("arguments 必须是对象")
-        subject = params.get("subject", payload.get("subject"))
+        bound_subject = payload.get("subject")
+        subject = params.get("subject")
+        if bound_subject is None:
+            if subject is not None:
+                raise GrantDenied("grant 未绑定 subject，拒绝携带 subject 的调用")
+        elif subject != bound_subject:
+            raise GrantDenied("调用 subject 与 grant 绑定的 subject 不一致")
         call_id = str(params.get("call_id") or "")
         deadline_ms = params.get("deadline_ms")
-        chain = tuple(params.get("chain") or ())
+        raw_chain = params.get("chain") or ()
+        if not isinstance(raw_chain, (list, tuple)) or not all(
+            isinstance(item, str) for item in raw_chain
+        ):
+            raise FederationProtocolError("chain 必须是字符串数组")
+        chain = tuple(raw_chain)
+        if len(chain) > MAX_CALL_CHAIN:
+            raise FederationProtocolError("call_chain_too_deep")
+        if self.child.node_id in chain:
+            raise FederationProtocolError("call_chain_cycle")
         grant = CoreGrant(
             edge=str(payload["edge"]),
             child_id=str(payload["child_id"]),
@@ -399,6 +464,15 @@ class ChildServer:
         hits.append(now)
 
     # ---------- 鉴权 ----------
+
+    def _check_parent_token(self, parent_id: str, token: Any) -> None:
+        """可选的逐 parent token；未配置时只依赖共享 discovery token。"""
+        if self._parent_tokens is None:
+            return
+        expected = self._parent_tokens.get(parent_id)
+        presented = str(token or "")
+        if not expected or not hmac.compare_digest(presented, expected):
+            raise GrantDenied(f"父核 {parent_id!r} 的 parent_token 无效")
 
     def _check_token(self, params: dict[str, Any]) -> None:
         token = str(params.get("token") or "")

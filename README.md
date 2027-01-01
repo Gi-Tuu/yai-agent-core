@@ -8,7 +8,7 @@
 [![AgentRank](https://agentrank-ai.com/api/v1/badge/Gi-Tuu--yai-agent-core)](https://agentrank-ai.com/tool/Gi-Tuu--yai-agent-core/?utm_source=badge&utm_medium=readme&utm_campaign=agentrank_badge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
-[![Version](https://img.shields.io/badge/version-v0.42.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.0-blue.svg)](CHANGELOG.md)
 [![Kernel](https://img.shields.io/badge/kernel-0%20third%20party%20deps-c0392b)](pyproject.toml)
 
 <p align="center"><b>给每个软件，一颗会思考的心脏。</b></p>
@@ -23,6 +23,12 @@
 
 <p align="center"><b>一个浮窗，就是一个数字员工。</b> 对话为主体，思考链与工具调用折叠成“TRACE // 推理过程 N 步”；
 路由、能力缺口、新工具飞入、授权卡全部由真实内核事件驱动。截图数据均为虚构。</p>
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="27 秒演示：CopilotKit 聊天 → AG-UI 事件 → Box 云桌面" width="760">
+</p>
+
+<p align="center"><b>27 秒看完整链路</b>：CopilotKit 聊天 → AG-UI 事件（含 TOOL_CALL_*）→ Box 云桌面通过 MCP 驱动。</p>
 
 ## 30 秒跑起来
 
@@ -230,6 +236,10 @@ uv sync --extra desktop --extra llm
 | 13 | `host_ag_ui_sse` | AG-UI 1.0 SSE 宿主：FastAPI 把 YAI 事件流翻译成标准前端协议 |
 | 14 | `host_ag_ui_copilotkit` | 真实 CopilotKit v2 前端：Runtime → HttpAgent → YAI `/agent`（含 tool call + npm build CI） |
 | 15 | `host_box_mcp` | Box by Simular 云桌面：MCP 接 36 个 shell/browser/computer 工具（真机冒烟） |
+| 16 | `host_mcp_registry` | 官方 MCP Registry 只读发现：搜索 + 显式接入 + 显式调用（不自动安装/连接） |
+| 17 | `host_a2a_adapter` | 宿主层 A2A 适配器：远端 Agent → ToolSpec（SSE / OAuth / push 配置，含离线假 server） |
+| 18 | `host_o_go_mcp` | Go 宿主经 MCP：最小 Go stdio Server + Python AgentCore 调用（无 Go 时退出码 2；可选 `go build` CI） |
+| 19 | `host_p_java_mcp` | Java 宿主经 MCP：零依赖 Java stdio Server + Python AgentCore 调用（无 JDK 时退出码 2；可选 `javac` CI） |
 
 > 目录名保留历史编号（a/c/d/e/f/g/i/j/k/l），不随学习顺序重排，以便与各版材料、讲义路径一致。
 
@@ -270,7 +280,40 @@ POST /v1/agent/run            # {"task": "..."} -> 事件流 + 最终结果
 - **v0.22.1（已完成）**：审计整改第二批次——工具执行语义收紧（坏 JSON 参数拒绝、幂等重放复核权限依赖、组合超时逐步骤下发）、上下文/重规划/关闭语义修正、SQLite 备份恢复原子替换、子员工权限逐层叠加、**修掉 Python 3.11 上被 `asyncio.wait_for` 吞掉的外部取消**、sdist 包内断链 12→0；Release 起上传 provenance 资产
 - **v0.23.0（已完成）**：把「能当场验证」做进仓库——`demo_governance_loop.py` 一条命令跑完治理闭环、`check_all.py` 一条命令跑完全部门禁、`docs/IMPLEMENTATION_STATUS.md` 能力与证据索引；桌面星云粒子数可配置（`ui/nebulaParticles`，默认 260）
 - **v0.25.0（已完成）**：生产就绪批次——复审 8 类加固、外发闸边界、生产安全默认值、sidecar 身份绑定、AgentDojo 重复采样与多攻击、生产宿主示例；v0.24.0 把「可信」做进三个层面——提示缓存（Anthropic 输入成本）、工具输出按不可信数据处理 + 离线注入回归集、执行收据哈希链与**权限拒绝成为可见事件**；另加并行摘要压缩与任务锚点（长会话）
-- **v0.42.2（已完成，当前发布版本）**：CopilotKit 示例真实 tool call + npm build CI（`npm ci` / `npm run build` 防前端腐化）
+- **v1.0.0（已完成，当前发布版本）**：上下文 token 成本与工具 schema 预算成本缓存加速、动态工具 schema 同步与 Unreleased 累积能力汇总首个 1.0 大版本
+- **v0.62.9（已完成）**：修复宿主在运行中直接注册/注销工具（如宿主层 `load_tools` 装载外部 MCP 工具）后，ReAct 循环后续轮次仍发送旧 `tools_schema` 的断链问题——每轮模型调用前按注册表 `schema_signature()` 增量同步模型可见工具列表，保持原有聚焦集合不被意外撑爆
+- **v0.62.8（已完成）**：经济上下文预算（schema 计入预算）与前缀缓存友好的尾部瞬态注入、可配置 `context_max_chars` / `context_max_tokens` 预算、Anthropic thinking 跨轮回传
+- **v0.62.7（已完成）**：Sidecar 入口 `yai-core-server`（默认 0 工具、opt-in 写工具、`/v1/shutdown`）
+- **v0.62.6（已完成）**：M7 Core run context / cancel
+- **v0.62.5**：Native Bridge 配置拆分
+- **v0.62.4（已完成）**：审批预览 + 工具准入拆分
+- **v0.62.3（已完成）**：幂等重放 cache_lookup 拆分
+- **v0.62.2（已完成）**：AstStreamState + astream 拆分
+- **v0.62.1（已完成）**：ReActState + IdempotencyCache 状态对象拆分
+- **v0.62.0（已完成）**：AgentLoop 规划拆分（PlanningMixin）
+- **v0.61.0（已完成）**：Native Bridge 拆分（bridge_errors/framing）
+- **v0.60.0（已完成）**：巨型模块拆分第二批（loop protocol/executor result/composite）
+- **v0.59.0（已完成）**：巨型模块拆分第一批（types/receipts/governance、vault/note/lock/tools）
+- **v0.58.0（已完成）**：Composite 在途收据 + Sidecar 强制终止边界
+- **v0.57.0（已完成）**：Sidecar 超时收尾 degraded + composite 在途 TOOL_CALL
+- **v0.56.0（已完成）**：Federation per-parent token + session 工厂并行创建
+- **v0.55.0（已完成）**：API session 所有权 + 活跃 session 保护；Federation fail-closed allowlist；XFF CIDR；Mermaid 渲染
+- **v0.54.1（已完成）**：Go 示例真实运行修复；真实 Chromium/Windows UIA/API 并发验证
+- **v0.54.0（已完成）**：审计剩余项：可信代理 XFF、composite 在途事件、AgentCore 重入保护、sidecar 断管清理
+- **v0.53.0（已完成）**：FastAPI 会话隔离（session_id/core_factory）+ Federation subject 签名绑定
+- **v0.52.0（已完成）**：深度审计修复：Registry host 复核、tool_call id 防重、Desktop shutdown/Memory 耐久性、MCP/Sidecar/Browser/Federation/Egress 加固
+- **v0.51.0（已完成）**：A2A PKCE + state 校验；desktop worker-loop 偶发修复
+- **v0.50.0（已完成）**：A2A authorization-code / device-code OAuth + Go 示例可选 `go build` CI
+- **v0.49.0（已完成）**：A2A OAuth2/push + Registry digest pin + Go 示例 + 离屏 QML 测试 + CONTRIBUTING 真机章节
+- **v0.48.0（已完成）**：A2A SSE 流式 + Registry 信任策略（域名 allowlist / secret 默认值拒绝 / 验签钩子）
+- **v0.47.0（已完成）**：A2A 宿主适配器示例（远端 Agent → ToolSpec）+ Registry 显式接入/调用示例
+- **v0.46.0（已完成）**：MCP Registry 只读发现（搜索 + 显式配置）+ A2A 1.0 定位文档（内核不做 Multi-Agent）
+- **v0.45.1（已完成）**：英文化收尾（CHANGELOG.en、44 篇 release notes 英文摘要、DOCUMENT_MAP.en）
+- **v0.45.0（已完成）**：LoCoMo 评分增强（时序归一化 F1 0.387 / LLM judge 0.424）
+- **v0.44.0（已完成）**：LoCoMo 端到端记忆问答（BGE-M3 + 真实模型；可回答类 F1 0.348 / EM 0.193）
+- **v0.43.0（已完成）**：LoCoMo 词法 vs BGE-M3 语义对照（R@5 0.3482 → 0.5067；RRF 混合 MRR 0.4361）
+- **v0.42.3（已完成）**：27 秒演示 GIF（CopilotKit → AG-UI 事件 → Box 云桌面）+ Box 真机截图
+- **v0.42.2（已完成）**：CopilotKit 示例真实 tool call + npm build CI（`npm ci` / `npm run build` 防前端腐化）
 - **v0.42.1（已完成）**：Box 电脑操作验收脚本 A–D（读屏 / GUI 键入 / 浏览器写 / 清理，真机全 PASS）
 - **v0.42.0（已完成）**：**Box by Simular 真机接入**（MCP 36 工具：云 shell / Chrome / computer；`absent → running → shell → example.com` 验证）
 - **v0.41.0（已完成）**：**真实 CopilotKit v2 前端 demo**（CopilotKit Runtime → HttpAgent → YAI `/agent`，AG-UI SSE 端到端验证 + 截图）

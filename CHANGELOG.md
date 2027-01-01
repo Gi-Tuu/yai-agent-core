@@ -1,9 +1,474 @@
 # Changelog
 
+[English version](CHANGELOG.en.md) · **简体中文**（中文为最终准绳；英文为版本级摘要）
+
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 **内核本体始终保持零第三方硬依赖**（`pyproject.toml` 的 `dependencies = []`），真实模型、Web 服务、MCP、OpenAPI 等能力全部走可选 extras 与 SPI 契约懒加载。
 
 每个版本的逐条变更以本文件对应小节为准；[`docs/releases/`](docs/releases/) 放**GitHub Release 正文源稿**（人话版，有则写，无则 Release 正文由工作流从 PR 标题自动生成）。版本号与 GitHub Release / tag 由维护者拍板后发布。
+
+## [Unreleased]
+
+### Added
+
+- **#220 Java 宿主示例**：`examples/host_p_java_mcp/`（零依赖 Java stdio server +
+  Python AgentCore；无 JDK 退出码 2）。`run.py` 把 `Main.java` 编译到临时目录，
+  仓库不留 `.class`；无 JDK 分支有离线测试（不依赖真实 JDK）。
+- **Java 示例可选 CI**：`.github/workflows/java-example.yml`，仅在示例/工作流变更时
+  `javac` 编译 + 运行 `run.py`；不加入 Python 必跑矩阵。
+
+## [v1.0.0] - 2026-12-30
+
+### Performance
+
+- `Context` / `estimate_tokens`：纯函数 token 估算增加有界 LRU 缓存（上限 16384 条），消除 `enforce_budget` 与摘要压缩选区对全部历史消息的重复正则扫描；不可哈希输入回退原计算路径，估算口径不变。
+- `ReAct`：开启 `count_tools_in_budget` 时，工具 schema 的 JSON 序列化与 token 估算按 `tools_schema` 对象引用缓存，仅在工具注册表签名/聚焦集合变化时重算，结果与原版一致。
+
+## [v0.62.9] - 2026-12-25
+
+### Fixed
+
+- **运行中宿主侧工具注册对模型不可见（schema 断链）**：`ReAct` 循环原先只在启动前取一次
+  `_focus_tool_schemas` 快照，仅在 Core 自带 meta-tool 发出 `TOOL_DISCOVERED` /
+  `CODE_TOOL_CREATED` 事件时才刷新 `tools_schema`。当宿主层（如 YoAi 的 `load_tools` /
+  `find_tools`）在工具执行后直接调用注册表注册外部工具时，工具已可执行，但下一轮发给
+  模型的 `tools` 列表里依然没有它，导致模型反复 `list_tools` / `find_tools` 直至耗尽轮数预算。
+- 修复方式：`ToolRegistry` 新增轻量 `schema_signature()`（工具名→版本号/描述摘要的稳定指纹），
+  `ReAct` 循环在每轮模型调用前检测签名变化；无聚焦限制时直接同步 `registry.llm_schemas()`，
+  有聚焦限制时仅保留仍存在的原聚焦项并追加新注册项、剔除已注销项，不破坏既有聚焦收敛行为。
+
+## [v0.62.8] - 2026-12-24
+
+### Added
+
+- **经济上下文预算（默认关闭，宿主显式开启）**：`AgentCore` / `AgentLoop` 新增
+  `count_tools_in_budget=False` 与 `transient_at_tail=False` 参数；`Context` 新增
+  `overhead_tokens` 并计入 `budget_usage()` / `enforce_budget()`，`llm_messages` 支持
+  `transient_at_tail` 把临时系统提示挂到消息尾部保护前缀缓存；`select_compaction_range` /
+  `compact_context` 支持 `extra_cost_tokens`。
+- **Anthropic thinking 块回传**：`ModelResponse` / `ChatMessage` 新增可选字段
+  `raw_content_blocks`；`AnthropicProvider` 把响应里的 `thinking` / `redacted_thinking`
+  原样收下，`AgentLoop` 在下一轮 assistant 消息里带回，修复 thinking 模式下多轮工具调用
+  报 `The content[].thinking in the thinking mode must be passed back to the API`。
+  默认 `None`，纯文本会话输出逐字节不变；OpenAI 兼容路径发请求前剔除该内部键。
+- **`context_max_chars` 可配置**（PR #249）：宿主可按大窗口模型调大单轮上下文字符预算。
+- **`context_max_tokens` 可选 token 预算**（PR #250）：支持按估算 token 计量替代纯字符代理。
+
+### Tests
+
+- 新增 `tests/test_economic_context_budget.py`（4 项单测覆盖预算计入、压缩触发补偿与尾部注入位置）。
+- `uv lock --check`、ruff、mypy、全量 pytest 同口径门禁通过。
+
+## [v0.62.7] - 2026-11-16
+
+### Added
+
+- **Sidecar 入口**：新增 `yai-core-server` / `python -m yai_core.server`，随 wheel 安装；
+  支持 `/health`、`/readyz`、`/v1/tools`、`/v1/agent/run`、`/v1/agent/runs/{id}/cancel`、
+  `/v1/shutdown`（service-key，should_exit 优雅退出）。
+- `OPENAPI_ALLOW_WRITES=false` 默认只读（0 工具合法）；显式开启才挂 POST 工具。
+- `[sidecar]` extra：server + OpenAPI + OpenAI 兼容模型依赖。
+- Python 3.14.2 干净 venv 实测：安装、入口启动、health、0 工具、shutdown 全通过。
+
+### Tests
+
+- M8 入口测试：默认 0 工具、opt-in OpenAPI 工具、service-key shutdown、无模型拒绝启动。
+- 全量门禁通过（版本一致性除外，发布文档随本版同步）。
+
+## [v0.62.6] - 2026-11-16
+
+### Added
+- M7 run context: trusted run_id (X-Service-Key), run/call ContextVar, X-Agent-Run-Id/Call-Id headers on OpenAPI bridge.
+- POST /v1/agent/runs/{run_id}/cancel with per-run task registry.
+
+## [v0.62.5] - 2026-11-15
+
+### Changed
+
+- **Native Bridge 配置拆分**：`BridgeConfig` / 来源校验 / 脱敏视图 / 原子写 / 配置锁 /
+  load/default/resolve 拆到 `sidecar/bridge_config.py`；`ConfigLockError` 与锁 fd 辅助
+  移到 `bridge_errors.py`。
+- `native_bridge.py` 44.0KB → 33.6KB；旧导入路径保留 re-export。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 93.00%。
+
+## [v0.62.4] - 2026-11-15
+
+### Changed
+
+- **审批预览拆分**：`_preview_or_reject` / `_recheck_approved_preview` /
+  `_approved_preview_failure` 拆到 `tools/preview.py`。
+- **工具准入拆分**：`_native_approval` / `_tighten` / `_check_admission` 拆到
+  `tools/admission.py`。
+- `tools/executor.py` 46.7KB → 41.0KB；旧私有引用保留 re-export。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.98%。
+
+## [v0.62.3] - 2026-11-15
+
+### Changed
+
+- **幂等重放状态对象**：`_lookup_cache` / `_CacheLookup` 拆到 `tools/cache_lookup.py`；
+  缓存命中、权限复核、依赖重放与 TOOL_RESULT 由 `lookup_cache()` 统一处理，
+  `ToolExecutor._lookup_cache` 只做薄委托。
+- `tools/executor.py` 50.7KB → 47.8KB。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.97%。
+
+## [v0.62.2] - 2026-11-15
+
+### Changed
+
+- **AstStream 状态对象**：`astream` 拆到 `kernel/astream.py` 的 `run_astream`，
+  跨阶段状态收进 `AstStreamState`（final_text / run_status / run_error_text / outcome /
+  tier_counts）；`AgentLoop.astream` 只做薄委托。
+- `_SYSTEM_TEMPLATE` / budget 收尾文案随 astream 迁移，`loop` 保留 re-export。
+- `kernel/loop.py` 48.0KB → 37.6KB。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.97%。
+
+## [v0.62.1] - 2026-11-15
+
+### Changed
+
+- **ReAct 状态对象**：`_react_cycle` 拆到 `kernel/react.py` 的 `run_react_cycle`，
+  跨轮状态收进 `ReactState`（had_failure / last_tier / terminal_messages / replanned）；
+  `AgentLoop` 方法只做薄委托。
+- **幂等状态对象**：`_PermissionDependency` 与 LRU 幂等缓存的 get/put 收进
+  `tools/idempotency.py` 的 `IdempotencyCache`。
+- `kernel/loop.py` 57.7KB → 49.0KB；`tools/executor.py` 53.5KB → 51.9KB。
+- 行为不变；旧导入路径保留。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.96%。
+
+## [v0.62.0] - 2026-11-15
+
+### Changed
+
+- **AgentLoop 规划拆分**：`_discoverable_catalog` / `_discover_tools` / `_make_plan` /
+  `_focus_tool_schemas` / `_parse_tool_names` 拆到 `kernel/planning.py` 的
+  `PlanningMixin`；`AgentLoop` 继承，行为不变。
+- `kernel/loop.py` 68.0KB → 58.9KB。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.94%。
+
+## [v0.61.0] - 2026-11-14
+
+### Changed
+
+- **Native Bridge 拆分**：
+  - `bridge_errors.py`：`BridgeError` / `BridgeOriginError`；
+  - `framing.py`：Native Messaging 帧编解码、超帧截断常量与函数；
+  - `native_bridge.py` 50.1KB → 44.9KB；旧导入路径 re-export。
+- 行为不变；帧格式/截断策略未改。
+
+### Tests
+
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.96%。
+
+## [v0.60.0] - 2026-11-14
+
+### Changed
+
+- **巨型模块拆分第二批**：
+  - `kernel/loop.py` 的协议辅助拆到 `kernel/protocol.py`；
+  - `tools/executor.py` 的结果/超时辅助拆到 `tools/result.py`；
+  - 组合工具执行拆到 `tools/composite.py`，执行器方法只做薄委托。
+- 旧导入路径保留 re-export；行为不变。
+
+### 结果
+
+- `tools/executor.py` 63.5KB → 53.5KB；
+- `kernel/loop.py` 70.2KB → 69.4KB（剩余耦合度最高，留给第三批）；
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.96%。
+
+## [v0.59.0] - 2026-11-14
+
+### Changed
+
+- **巨型模块拆分（第一批）**：
+  - `types.py` 的收据契约拆到 `receipts.py`；
+  - `types.py` 的治理契约拆到 `governance.py`；
+  - `memory/vault.py` 的笔记模型/索引工具拆到 `memory/note.py`；
+  - 写锁拆到 `memory/storage_lock.py`；
+  - remember/recall 工具构造拆到 `memory/tools.py`，共享常量拆到 `memory/constants.py`。
+- 旧导入路径全部保留 re-export；行为不变，仅结构变化。
+
+### 结果
+
+- `types.py` 52.8KB → 27.5KB；
+- `memory/vault.py` 73.8KB → 64.2KB；
+- 全量 2,550 项 / 2,545 passed / 5 skipped / 92.95%。
+
+## [v0.58.0] - 2026-11-14
+
+### Fixed
+
+- **Composite 在途收据**：外层 deadline 打断在途步骤时，除 `TOOL_CALL` + `unknown`
+  结果外，补一条该步骤的 ExecutionReceipt；导出事件里的收据链可继续通过
+  `verify_receipt_chain`。
+
+### Documented
+
+- **Sidecar 强制终止边界**：Python 无法从任务外部强行杀死一个协程；`CancelledError`
+  被吞掉时只能进程级 SIGTERM/SIGKILL。当前 degraded 关闭保留 core/bridge，由宿主
+  transport 在预算耗尽后 kill 子进程；不再假装“任务已被强制结束”。
+
+## [v0.57.0] - 2026-11-14
+
+### Fixed
+
+- **Sidecar 收尾**：任务吞掉 `CancelledError` 时，`asyncio.timeout/wait_for` 会等待取消
+  握手，导致 shutdown 仍无界；改用 `asyncio.wait(..., timeout=2)`。超时后返回
+  `{"stopped": True, "degraded": "active_run_still_running"}`，保留 core/bridge，
+  不把资源从仍在运行的任务脚下抽走。
+- **Composite 超时**：在途步骤现在同时留下 `TOOL_CALL`（tool/arguments/call_id/
+  composite_step/timed_out）和 `TOOL_RESULT(status="unknown")`，不再只有终态。
+
+### Tests
+
+- 新增 sidecar 不响应取消的 degraded 回归、composite 在途 TOOL_CALL 断言；
+  全量 2,550 项 / 2,545 passed / 5 skipped / 92.93%。
+
+## [v0.56.0] - 2026-11-14
+
+### Added
+
+- **Federation per-parent token**：`ChildServer(parent_tokens={"atm": "..."})`；
+  握手必须携带 `parent_token`（`LinkChild.connect` / `ManagedChild` 支持）；
+  共享 discovery token 仍负责传输接入，parent_token 负责父核身份。
+- **API session 工厂并发**：不同 session 使用独立创建锁；慢工厂不再串行化所有新会话。
+
+### Tests
+
+- 新增 per-parent token、session 工厂并行回归；全量 2,549 项 / 2,544 passed /
+  5 skipped / 92.95%。
+
+## [v0.55.0] - 2026-11-14
+
+### Security
+
+- **API session 所有权**：`ApiKeyAuth` 返回稳定 principal；session 键改为
+  `principal:session_id`。不同 API Key 即使提交同一 session_id 也不再命中同一 core。
+- **Federation 默认 fail-closed**：`ChildServer` 必须配置 `parent_tools`；仅本地演示可显式
+  `allow_any_parent=True`。quota 改按 token/服务计数，轮换 parent_id 不再重置。
+- **Discovery 文件**：node_id 拒绝路径穿越；临时文件以 0600 创建，目录 0700（POSIX）。
+- **XFF**：`YAI_TRUSTED_PROXIES` 支持 CIDR；未配置时继续忽略 XFF。
+
+### Fixed
+
+- **Session 池活跃回收**：引入 in-flight 引用计数；LRU 只回收空闲 core，运行中的 core 不会被
+  `aclose`。请求结束释放引用后再淘汰。
+- **Mermaid 渲染**：`mkdocs.yml` 增加 mermaid custom fence + 本地 JS；AG-UI 时序图可在文档站渲染。
+- **文档漂移**：demo-deployment 改为“多 session，不同 Key 命名空间隔离”，补充可信代理配置说明。
+
+### Tests
+
+- 新增跨 Key session、活跃 session 不回收、Federation 强制 allowlist、discovery 路径穿越、
+  quota 轮换等回归；全量 2,547 项 / 2,542 passed / 5 skipped / 93.01%。
+
+## [v0.54.1] - 2026-11-14
+
+### Fixed
+
+- **Go MCP 示例**：真实运行发现 `go run ./examples/...` 在仓库根会报
+  “cannot find main module”；改用 `go -C <example> run .`，并用 Go 1.22.12 实跑通过。
+
+### Verified
+
+- 真实 Chromium：`browser_smoke.py --json` 通过（11 receipts、origin gate、stale ref 拒绝）；
+  `browser_provider_task_smoke.py` 通过（verified_success、receipt_chain_ok）。
+- Windows UIA：`windows_uia_smoke.py --json` 通过；`windows_real_apps_smoke.py` 对
+  charmap.exe 通过 12 项（输入/按钮/下拉/接管/过期 ref/窗口白名单）。
+- API 并发冒烟：64 请求 / 16 session / 并发 16，本地假模型 P95 14.5ms（非生产压测）。
+
+## [v0.54.0] - 2026-11-14
+
+### Fixed
+
+- **X-Forwarded-For**：默认不再信任该头；只有 peer 命中 `YAI_TRUSTED_PROXIES`
+  才从右往左剥离可信代理。伪造 XFF 不再能绕过每 IP 限流。
+- **Composite 超时**：外层 deadline 打断在途步骤时，补一条该步骤的
+  `TOOL_RESULT(status="unknown", timed_out=True)`，审计链不再跳过它。
+- **AgentCore 重入**：同一任务在 DONE 回调/Channel.emit/工具 handler 内再次调用
+  `run/astream/aclose` 时立即抛清晰 `RuntimeError`，不再自死锁。
+- **Sidecar stdout 断开**：`agent/cancelled` / `agent/error` 发送保护，stdout 已断开
+  时任务也能正常清理 `_active_run`，不再留下未取回的 `BrokenPipeError`。
+
+### Tests
+
+- 新增 XFF 可信代理、Core 重入、Composite 在途 unknown 断言；全量 2,542 项 /
+  2,537 passed / 5 skipped / 92.99%。
+
+## [v0.53.0] - 2026-11-14
+
+### Added
+
+- **FastAPI 会话隔离**：`RunRequest.session_id` + `create_app(core_factory=...)`；
+  `_SessionCorePool` 惰性建 core、LRU 上限、淘汰时关闭 core/memory；示例服务按
+  session 使用独立 InMemory/SQLite(scope) 记忆，并沿用已挂载的 native/MCP/OpenAPI 工具面。
+- **Federation subject 绑定**：握手携带 `subject` 并签入 HMAC grant；`tools.call`
+  必须与 grant 的 subject 一致，未绑定 grant 拒绝带 subject 的调用；`LinkChild` /
+  `ManagedChild` 支持 subject。
+
+### Fixed
+
+- `RunRequest` 在单 core 模式下传 `session_id` 会被 400 拒绝，避免“看似隔离”的假安全；
+  非法 session_id 同样 400。
+- Federation 父核 `_invoke` 默认使用注册 grant 的 subject，拒绝同一 grant 换主体。
+
+## [v0.52.0] - 2026-11-14
+
+### Fixed
+
+- **Registry**：变量替换后重新解析最终 URL 并复核 allowlist，阻止
+  `tenant=evil.com/` 把 Bearer token 送到攻击者域名；`build_config` 也执行 digest pin。
+- **Kernel**：同一响应内重复 `tool_call_id` 失败关闭（不重复执行副作用）；空 id
+  合成唯一 id 并记录诊断。
+- **Desktop**：工厂同步异常/`aclose` 异常都会 `_settle` 并发出 error；shutdown
+  幂等、阻塞 loop 不再抛 `Cannot close a running event loop`，总等待收敛到 5s。
+- **Memory**：cipher/原子写异常不再伪装成“已持久化”；`dirty/persisted` 如实反映；
+  naive/aware 时间戳归一化；单 token 去重预筛修正；读窗口竞态用读取前 stat 指纹兜底。
+- **MCP**：`connect()` 失败关闭已打开的 Client，避免子进程/HTTP session 泄漏。
+- **Sidecar**：Node 客户端 cancel 传 `run_id`；server 兼容无 `run_id` 取消当前 run
+  并短暂等待清理；cleanup 有界。
+- **Browser**：生产路径只读 `current_url`，不再二次 observe 重排 ref；`start()`
+  幂等且失败清理。
+- **Federation**：转运调用链加入自身 node_id，server 校验深度/环；子核 manifest
+  经过 description/schema 净化。
+- **Egress**：裸域名识别不再依赖固定 TLD 列表，`.xyz/.dev/.app` 等纳入；排除常见文件后缀。
+- **Deploy**：Render Blueprint 自动生成 `YAI_API_KEY`，公网 `/v1/*` 默认需要 Bearer key。
+
+### Tests
+
+- 新增工具 ID、Memory 异常路径、Desktop 生命周期、MCP 清理、Registry 绕过、
+  uncommon TLD 等回归；全量 2,536 项 / 2,531 passed / 5 skipped / 93.01%。
+
+## [v0.51.0] - 2026-11-14
+
+### Fixed
+
+- **desktop worker-loop 偶发**：`WorkbenchRuntime` 新增 `_loop_ready` 就绪等待，
+  学习/工具仓库任务提交前最多等 2s；`shutdown` drain 放宽到 5s；测试 `_pump` 默认 15s。
+
+### Added
+
+- **A2A authorization-code PKCE + state**：默认 S256 challenge；
+  `exchange_code(code, state=...)` 校验 state 并带 `code_verifier`；不匹配拒绝。
+
+## [v0.50.0] - 2026-11-14
+
+### Added
+
+- **A2A OAuth 全流程**：authorization-code（`authorization_url` / `exchange_code`）与
+  device-code（`start_device_flow` / `poll_device_token`）；token 缓存复用；
+  浏览器/回调服务器/设备页面仍归宿主。11 例离线测试。
+- **Go 示例可选 CI**：`.github/workflows/go-example.yml`，仅在示例/工作流变更时
+  `go build` + `go vet`（首次运行已通过）。
+- Registry 内置签名保持观察：v0 无统一字段，继续 digest pin + `verify_entry` 钩子。
+
+## [v0.49.0] - 2026-11-14
+
+### Added
+
+- **A2A OAuth2 + push**：client-credentials token 获取/缓存/Bearer 注入；push 配置
+  create/list/delete；9 例离线测试（SSE/OAuth/push）。
+- **Registry digest pinning**：`pinned_digests` 对 canonical JSON 做 SHA-256；
+  `require_pinned` 拒绝未固定条目；保留 `verify_entry` 签名钩子；9 例测试。
+- **#168 Go 宿主示例**：`examples/host_o_go_mcp/`（零依赖 Go stdio server +
+  Python AgentCore；无 Go 退出码 2）。
+- **#169 离屏 QML 测试**：子进程断言 CROSS-CORE 摘要/颜色；Panel.qml 抽
+  `crossCoreSummary` / `crossCoreHasFailure` / `crossCoreColor`。
+- **#170 CONTRIBUTING 真机章节**：浏览器/Windows 本地回归命令与退出码口径。
+
+## [v0.48.0] - 2026-11-14
+
+### Added
+
+- **A2A SSE 流式**：`A2AClient.stream(task, on_text=...)` 消费 `SendStreamingMessage` 的
+  task/artifactUpdate/statusUpdate 帧；`A2AConfig(streaming=True)` 时 `as_tool()` 走流式聚合。
+  假 server 支持 SSE；7 例离线测试。
+- **Registry 信任策略**：`RegistryPolicy`（域名 allowlist、repository host、latest/active、
+  `verify_entry` 签名/来源钩子）；`isSecret` 默认值不再被信任；CLI 默认要求 `--allow-domain`。
+  8 例离线测试。
+
+## [v0.47.0] - 2026-11-14
+
+### Added
+
+- **A2A 宿主适配器示例**（`examples/host_a2a_adapter/`）：极简 A2A JSON-RPC 客户端 +
+  `as_tool()` 把远端 Agent 包成 `ToolSpec`；离线假 server + `AgentCore` 真实工具调用；
+  只支持非流式文本子集，HTTPS（loopback HTTP 仅本地）。5 例离线测试。
+- **Registry 显式接入示例**（`examples/host_mcp_registry/connect.py`）：`--name` 必填，
+  默认只列工具，`--call` 才调用；已实测 `ai.realtimeapi/mcp` 的 `list_feeds`。
+
+## [v0.46.0] - 2026-11-14
+
+### Added
+
+- **MCP Registry 只读发现**（`yai_core.integrations.mcp.registry`）：搜索官方 registry
+  `/v0/servers`，展示 remote/package；`build_config()` 只接受 HTTPS + streamable-http，
+  显式校验 URL 变量与必填头，不自动安装/连接；描述经不可信文本净化。
+  `examples/host_mcp_registry/` + `tests/test_mcp_registry.py`（4 例离线）。
+- **A2A 1.0 定位文档**（`docs/guides/a2a-positioning.md` / `.en.md`）：明确 A2A 不进内核、
+  有向父子核 ≠ Multi-Agent；需要时在宿主层做适配器，并给出重访条件。
+
+## [v0.45.1] - 2026-11-14
+
+### Added
+
+- **英文化收尾**：新增 `CHANGELOG.en.md`（47 个版本摘要）；32 篇历史 release notes 顶部补
+  `English summary`（44 篇全覆盖）；新增 `docs/DOCUMENT_MAP.en.md`，中文地图加 English 链接
+  并校正计数。
+- 双语守卫扩展：DOCUMENT_MAP 成对、CHANGELOG 根目录成对、release notes 英文摘要测试；
+  sdist 白名单补两个英文文件；mkdocs 英文导航加 Document map。
+
+## [v0.45.0] - 2026-11-14
+
+### Added
+
+- **LoCoMo 评分增强**（`benchmarks/memory/locomo_e2e_judge.py`）：时序日期归一化（按证据会话
+  日期解析相对时间）+ LLM judge（同模型判语义等价）。可回答类（n=1,527）原始 F1 0.3481 →
+  时序 F1 0.3872 / EM 0.2390；LLM judge 0.4237；judge 1,973 次调用约 367s。
+  `tests/test_locomo_e2e_judge.py` 4 例离线回归。
+
+## [v0.44.0] - 2026-11-14
+
+### Added
+
+- **LoCoMo 端到端记忆问答**（`benchmarks/memory/locomo_e2e_bench.py`）：bge-m3 top-5 召回 +
+  真实模型（只依据片段回答）+ SQuAD F1/EM。1,973 QA 无失败；可回答类（cat 1–4，n=1,527）
+  Recall@5 0.5568 / F1 0.3480 / EM 0.1932；耗时约 6 分钟（本机 CPU + API）。
+  `tests/test_locomo_e2e_bench.py` 离线回归（假模型/假嵌入）。
+
+## [v0.43.0] - 2026-11-14
+
+### Added
+
+- **LoCoMo 词法 vs BGE-M3 对照**（`benchmarks/memory/locomo_embedding_bench.py`）：同一 1,973
+  条 QA，纯词法 R@5 0.3482 / MRR 0.2927；bge-m3 语义 0.5067 / 0.4081；RRF 混合
+  0.5078 / **0.4361**。本地 ONNX int8、8 线程，embed 96.9s、retrieve 3.2s；
+  `tests/test_locomo_embedding_bench.py` 离线回归。
+
+## [v0.42.3] - 2026-11-14
+
+### Added
+
+- **演示 GIF**（`docs/assets/demo.gif`，27 秒 / 2.2 MB）：CopilotKit 聊天 → AG-UI 事件
+  （含 `TOOL_CALL_*`）→ Box 云桌面；附 Box 桌面截图 `docs/assets/box-desktop.png`。
+  README 中英首屏与 `host_box_mcp` README 已引用。
 
 ## [v0.42.2] - 2026-11-14
 

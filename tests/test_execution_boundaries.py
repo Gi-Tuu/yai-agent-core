@@ -31,6 +31,7 @@ from yai_core.types import (
     RateLimitHint,
     ToolGovernance,
     ToolSpec,
+    verify_receipt_chain,
 )
 
 
@@ -120,6 +121,24 @@ def test_composite_declared_timeout_covers_the_whole_workflow() -> None:
     ), "超时前已完成步骤的审计事件不能丢"
     result = next(e for e in events if e.type == EventType.TOOL_RESULT and e.data.get("timed_out"))
     assert result.data["timed_out"] is True
+    assert any(
+        e.type == EventType.TOOL_RESULT
+        and e.data.get("tool") == "slow"
+        and e.data.get("status") == "unknown"
+        for e in events
+    ), "在途步骤必须留下 unknown 终态"
+    assert any(
+        e.type == EventType.TOOL_CALL
+        and e.data.get("tool") == "slow"
+        and e.data.get("timed_out") is True
+        for e in events
+    ), "在途步骤必须留下 TOOL_CALL"
+    receipts = [
+        e.data["receipt"]
+        for e in events
+        if e.type == EventType.TOOL_RESULT and "receipt" in e.data
+    ]
+    assert verify_receipt_chain(receipts) is True
 
 
 def test_composite_steps_consume_task_budget() -> None:
