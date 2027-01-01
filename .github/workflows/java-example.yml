@@ -1,0 +1,42 @@
+name: Java MCP example
+
+# Optional: compile and run the Java example only when it (or this workflow) changes.
+# It is not part of the required PR gate; the Python suite remains the gate.
+
+on:
+  push:
+    paths:
+      - "examples/host_p_java_mcp/**"
+      - ".github/workflows/java-example.yml"
+  pull_request:
+    paths:
+      - "examples/host_p_java_mcp/**"
+      - ".github/workflows/java-example.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: javac build
+    runs-on: ubuntu-24.04
+    env:
+      UV_PYTHON: "3.12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      # 与 run.py 一致：源码按 UTF-8 解码，字节码写到 runner 临时目录，仓库里不留 .class。
+      - name: javac compile
+        run: javac -encoding UTF-8 -d "$RUNNER_TEMP/java-classes" examples/host_p_java_mcp/Main.java
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+      - name: Install project (mcp extra)
+        run: uv sync --extra mcp
+      - name: Run the Java MCP example (offline)
+        run: uv run python examples/host_p_java_mcp/run.py

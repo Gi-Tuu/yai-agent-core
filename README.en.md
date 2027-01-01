@@ -264,6 +264,7 @@ policy**; the kernel's default policy allows everything.</p>
 | 16 | `host_mcp_registry` | Official MCP Registry read-only discovery: search + explicit connect + explicit call (no auto-install/connect) |
 | 17 | `host_a2a_adapter` | Host-layer A2A adapter: remote agent → ToolSpec (SSE / OAuth / push configs, with an offline fake server) |
 | 18 | `host_o_go_mcp` | Go host over MCP: minimal Go stdio server + Python AgentCore call (exit 2 without Go; optional `go build` CI) |
+| 19 | `host_p_java_mcp` | Java host over MCP: zero-dependency Java stdio server + Python AgentCore call (exit 2 without a JDK; optional `javac` CI) |
 
 > Directory names keep their historical letters (a/c/d/e/f/g/i/j/k/l) and are not reordered by learning
 > sequence, so they stay consistent with the docs and walkthrough paths.

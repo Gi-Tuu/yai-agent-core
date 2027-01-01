@@ -239,6 +239,7 @@ uv sync --extra desktop --extra llm
 | 16 | `host_mcp_registry` | 官方 MCP Registry 只读发现：搜索 + 显式接入 + 显式调用（不自动安装/连接） |
 | 17 | `host_a2a_adapter` | 宿主层 A2A 适配器：远端 Agent → ToolSpec（SSE / OAuth / push 配置，含离线假 server） |
 | 18 | `host_o_go_mcp` | Go 宿主经 MCP：最小 Go stdio Server + Python AgentCore 调用（无 Go 时退出码 2；可选 `go build` CI） |
+| 19 | `host_p_java_mcp` | Java 宿主经 MCP：零依赖 Java stdio Server + Python AgentCore 调用（无 JDK 时退出码 2；可选 `javac` CI） |
 
 > 目录名保留历史编号（a/c/d/e/f/g/i/j/k/l），不随学习顺序重排，以便与各版材料、讲义路径一致。
 
