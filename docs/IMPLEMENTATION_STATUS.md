@@ -3,7 +3,7 @@
 [English](IMPLEMENTATION_STATUS.en.md) · **简体中文**
 
 > README 回答"能做什么"，本文件回答**"做到了什么程度、证据在哪、边界在哪"**。
-> 口径：**v0.62.7 已发布（2026-11-16）；v0.62.6 为上一版本**。v0.26 / v0.27 / v0.28 各批次
+> 口径：**v1.0.0 已发布（2027-01-01）；上一个版本为 v0.62.9**。v0.26 / v0.27 / v0.28 各批次
 > （P0 安全、Browser Provider、Outcome Verification、执行适配器）已在本文件内标注，
 > 其余以证据列为准。三档状态：
 > **已验证**（有离线测试或实测证据） / **已实现·未真机验证**（代码在、缺真实环境） / **不做**（明确排除）。
@@ -12,8 +12,9 @@
 > 两宿主冒烟的机器可读结果：`python scripts/smoke_test.py --json`，stdout 仅输出一个包含 `ok` 和逐宿主 `checks` 的 JSON 对象；成功退出 0，失败退出 1。
 > 一条命令看治理闭环：`python scripts/demo_governance_loop.py`
 >
-> **当前 HEAD（v0.55.0 发布前）实测**：2 550 项收集、2 545 passed / 5 skipped、
-> 内核行覆盖率 92.93%（门禁 90%）；审计整改项与验证边界见
+> **当前 HEAD（v1.0.0，`33564ae`）实测（2027-01-01，本机 Windows / Python 3.13）**：2 568 项收集、
+> 2 560 passed / 11 skipped、内核行覆盖率 92.54%（门禁 90%；12 603 语句 / 940 未覆盖）；
+> CI 在 Ubuntu 3.11 / 3.12 / 3.13 与 Windows 3.13 四矩阵全绿。审计整改项与验证边界见
 > [`docs/reports/audit-remediation-2026-11.md`](reports/audit-remediation-2026-11.md)。
 
 ## 一、内核与执行
@@ -31,6 +32,11 @@
 | 任务结果验收契约（v0.26.0） | 已验证（契约 / 组合器 / 事件接入） | `tests/test_outcome_verification.py` | 验收器由宿主提供；未配置时 `verification=None`；验收失败降级 `not_verifiable`，不重试、不改最终文本 |
 | Provider 路由治理（v0.26.0） | 已验证（离线假后端） | `tests/test_provider_routing.py`、`test_fallback_model.py` | 授权声明来自宿主；未授权后端零调用；无授权目标明确抛错；子任务只能收窄 |
 | 提示缓存（Anthropic 适配层） | 已验证 | `tests/test_anthropic_provider.py`（默认 / 关闭 / 断点位置 3 例） | 厂商专有扩展，只在适配器里；兼容代理可 `prompt_cache=False` |
+| 经济上下文预算（v0.62.8，默认关闭） | 已验证 | `tests/test_economic_context_budget.py`（4 例：开销计入预算与裁剪 / 压缩选区补偿 / 临时提示尾部注入 / JSON Schema 的 token 估算非零） | 宿主显式开启 `count_tools_in_budget` / `transient_at_tail`；token 仍是估算口径 |
+| 上下文预算可配置：`context_max_chars` / `context_max_tokens`（v0.62.8） | 已验证 | `tests/test_context_compaction.py`（字符预算与估算 token 预算） | token 计量是估算而非 tokenizer；大窗口模型由宿主自行调大 |
+| Anthropic thinking 块回传（v0.62.8） | 已验证 | `tests/test_anthropic_provider.py`、`tests/test_openai_compat.py` | 仅 Anthropic 适配层；`raw_content_blocks` 默认 `None`，纯文本会话输出逐字节不变；OpenAI 兼容路径发请求前剔除该内部键 |
+| 运行中注册表变化对模型可见（v0.62.9） | 已验证 | `tests/test_dynamic_registry_sync.py`（2 例：中途直接注册会刷新 schema / 中途注销会从下一次模型调用移除） | 每轮模型调用前按 `ToolRegistry.schema_signature()` 检测变化；有聚焦限制时保留仍存在的聚焦项并追加新注册项 |
+| 热路径缓存（v1.0.0） | 已验证 | `tests/test_hotpath_cache.py`（3 例：缓存估算与参考实现一致 / 消息成本重复计算稳定 / 向量范数缓存一致性与失效） | `estimate_tokens` 有界 LRU（上限 16384 条）；工具 schema 预算成本按 `tools_schema` 引用缓存；估算数值与裁剪 / 压缩边界不变 |
 
 ## 二、工具接入与发现
 
@@ -91,7 +97,7 @@
 
 | 能力 | 状态 | 证据 | 边界 |
 |---|---|---|---|
-| 11 个示例宿主（含 1 个生产形态）+ 原生桌面壳（含跨核调用可视化，v0.35） | 已验证 | `tests/test_host_*.py`、`tests/test_host_production.py`、`tests/test_desktop_*.py` | 桌面壳仅 Windows 真机验证；真实第三方应用行为仍由各示例自己的假后端测试界定 |
+| `examples/` 下的示例宿主（`host_a` … `host_o`，含 1 个生产形态）+ 原生桌面壳（含跨核调用可视化，v0.35） | 已验证 | `tests/test_host_*.py`、`tests/test_host_production.py`、`tests/test_desktop_*.py` | 桌面壳仅 Windows 真机验证；真实第三方应用行为仍由各示例自己的假后端测试界定 |
 | 有向父子核 Phase 1–3 + 尾项（v0.28–v0.33） | 已验证（32 例回归；双进程、进程托管、专员桥与 usage 预算实跑） | `tests/test_federation.py`（12）+ `test_federation_ipc.py`（7）+ `test_federation_ops.py`（8：manifest 热更新 / 每 edge 配额与统计 / 子核注销 / 进程托管与死亡失败关闭）+ `test_federation_specialists.py`（5：专员对象内省 / 多专员接入 / usage 聚合与 token 预算 / 两个可安装子核 demo）；`examples/host_m_federation/`、`examples/child_cores/` | **仅本机**：跨核事务 / 守护式自动重启 / 服务端推送 manifest 未实现；专员桥为 headless（Qt 面板接线属宿主）；不做对等 Multi-Agent；内核零改动 |
 | Windows Desktop Provider（v0.27，可选适配器） | **已验证（假 SDK 离线回归 + 真实 charmap 应用 12/12）** | `tests/test_desktop_provider.py` + `tests/test_pywinauto_backend_fake_sdk.py`（假 UIA 树覆盖观察/Invoke/SetValue/坐标点击/旧引用/进程映像解析）；`scripts/windows_uia_smoke.py`（2026-11-03 自建 WinForms → Invoke → 回调验证） | 其它真实应用、截图、UAC 提权窗口未验收；`desktop_list_windows` 按**进程身份**（PID 精确匹配 / 映像名 / 完整路径）+ 标题附加过滤，被禁窗口只回计数；真实应用验证见 [docs/evaluations/windows-real-apps.md](evaluations/windows-real-apps.md)（字符映射表 12/12，含下拉选择；第三方应用/UAC/多显示器未覆盖） |
 | 真机 nightly 回归（v0.34 起，非阻塞） | 已验证（本机三脚本复跑 + 托管 runner 两次手动触发） | `.github/workflows/nightly-real.yml`（schedule + workflow_dispatch）；本机 2026-11-10：UIA `ok`、charmap `12/12`、browser `11 receipts`；托管 runner（run 42782702561）：browser smoke + task E2E 全绿，Windows 两脚本因**无交互桌面**如实返回失败（artifact 留证，不伪装通过） | 托管 Windows runner 无交互桌面，UIA 两步 `continue-on-error`（结果看 artifact）；不覆盖真实站点多样性 / CAPTCHA / UAC / 多显示器；定时任务失败不阻塞 PR |
@@ -101,6 +107,9 @@
 | Windows 安装/分发（v0.27 Batch 6） | 已验证（便携包 + 一键安装/卸载） | `packaging/windows/installer.py`、`build_bundle.py`、`README.md`；本机实际安装/卸载/重装通过；产物 `dist/yai-agent-core-windows-0.26.0.zip`（约 46.6MB） | 不是 MSI/商店分发；需目标机 Python 3.11+ 与 `yai-agent-core`；扩展仍需手动加载；无自动更新（v0.27.0 起安装器含升级快照 / 回滚）；`dist/` 内 zip 文件名为构建时点版本 |
 | 本地 Key 存储方案（v0.27 Batch 4） | 方案已定，加密未实现 | [docs/adr/0007-local-secret-storage.md](adr/0007-local-secret-storage.md)；`bridge.json`/`.bak` 明文风险与 ACL、轮换、SecretStore SPI 草案 | 当前仍为明文落盘；不能宣传为加密存储；DPAPI/Credential Manager 入选后续可选模块 |
 | 两个真实开源软件零改造接入 | 已验证 | `tests/test_host_i_mealie.py`、`test_host_j_actual.py` | 走假后端，不连真实实例 |
+| HTTP API 会话隔离与并发（v0.53–v0.56） | 已验证 | `tests/test_battery_sessions.py`（7 例：不同 session 得到不同 core、不同 API Key 是独立命名空间、活跃 session 不被回收、session 工厂可并行等）、`tests/test_api_auth.py`（6 例：API Key 鉴权默认关闭、受保护路径与公开路径等） | 同一 API Key 下的用户共享同一租户边界，不要把同一 Key 分给互不信任的用户；鉴权默认关闭，公网必须显式配置 `YAI_API_KEY` |
+| run context 与取消端点（M7，v0.62.6） | 已验证 | `tests/test_m7_core_context.py`（3 例：工具内可读 run / call 上下文、OpenAPI 桥附带可信关联头、service-key 的 run 与 cancel） | 可信 `run_id` 经 `X-Service-Key` 传入；Python 协程无法被外部强杀，任务吞掉取消时只能降级并断开传输层 |
+| `yai-core-server` 可安装入口（M8，v0.62.7） | 已验证 | `tests/test_server_entrypoint.py`（3 例：health 与 0 工具及受保护的 shutdown、无模型且未显式离线时拒绝启动、opt-in 挂载可写 OpenAPI 工具）；`src/yai_core/server/`；`[sidecar]` extra | `OPENAPI_ALLOW_WRITES=false` 默认只读（0 工具合法）；随 wheel 安装（`yai-core-server` / `python -m yai_core.server`）；不在内核里，属可选 extra |
 | Sidecar 协议（stdio NDJSON + JSON-RPC 2.0） | 已验证（Python 协议 + 类型化 TS 客户端） | `tests/test_sidecar_protocol.py`、`test_sidecar_server.py`；`clients/node/test/`（5 例，假 sidecar）、`.github/workflows/client-node.yml` | 只承载会话面，工具面仍走 MCP / OpenAPI；TS 客户端只覆盖会话面 |
 | Native Messaging Bridge（v0.26.0） | **已验证（真实进程 + 真实 Sidecar + 真实 Edge 端到端）** | `scripts/register_native_host.py`（HKCU 注册，可逆）；`scripts/bridge_smoke.py --executable`（冻结 exe + 未授权退出码 2 + hello/status/shutdown）；真实 Edge 侧边栏显示"协议握手完成（bridge v1）"，`bridge.log` 记录 frozen=True / exit ok | 未在 Chrome 品牌版做端到端（同一注册表/同一 exe，Edge 已证）；未跑真实任务（需模型凭据环境）；Bridge 与一次扩展连接绑定，不提供跨进程任务恢复 |
 | Bridge 配置锁（v0.27，fail-closed） | 已验证 | `tests/test_bridge_llm_config.py`（双进程改不同字段不丢、持锁超时拒绝读改写、残留锁复用不删除） | OS 级跨进程锁（msvcrt/fcntl）；锁忙返回 `config_lock_busy`，原子替换 + `.bak` 与 Key 脱敏不变 |
@@ -124,16 +133,16 @@
 |---|---|---|---|
 | 版本串一致（pyproject / `__version__` / lock / 双 README） | 已验证 | `tests/test_version_consistency.py` | 发版必跑 |
 | sdist 链接完整 + 包内可跑测试 | 已验证 | `tests/test_sdist_link_integrity.py`（19 例）；CI `sdist` job 构建→解包→包内 pytest；本机 2026-11-03 复验 `uv build --sdist` → 解包 → 包内全量 pytest exit 0 | 仅带已跟踪的公开内容 |
-| 容器镜像发布（GHCR） | 已验证（PR 构建 + Dockerfile HEALTHCHECK；本机 Docker daemon 未启动，未本地复验） | `.github/workflows/docker.yml`、`Dockerfile`（基础镜像 digest 锁定）；tag `v*` 自动发布 semver + latest（provenance + SBOM） | 仅 tag 推送发布；不含 `[desktop]` / `[browser]` / `[windows]` 依赖；镜像体积未做多阶段优化；本机未跑 Docker
-
-| SLSA provenance + cosign 签名 | 已验证 | v0.25.0 Release 15 个资产，含 `slsa-provenance.intoto.jsonl` | 第三方扫描识别有延迟 |
+| 容器镜像发布（GHCR） | 已验证（PR 构建 + Dockerfile HEALTHCHECK；本机 Docker daemon 未启动，未本地复验） | `.github/workflows/docker.yml`、`Dockerfile`（基础镜像 digest 锁定）；tag `v*` 自动发布 semver + latest（provenance + SBOM） | 仅 tag 推送发布；不含 `[desktop]` / `[browser]` / `[windows]` 依赖；镜像体积未做多阶段优化；本机未跑 Docker |
+| SLSA provenance + cosign 签名 | 已验证 | v1.0.0 Release 15 个资产，含 `slsa-provenance.intoto.jsonl` | 第三方扫描识别有延迟 |
 | OpenSSF 徽章 / Scorecard | 外部评分 | CII Passing（#15360）；Scorecard 7.7/10（2026-10-28 复扫，Signed-Releases 9/10） | 以第三方复扫为准 |
 
 ## 八、明确不做
 
-MCP Server · Multi-Agent 编排 · 内置向量数据库 · 内置 UI（桌面壳在 `shell/`，不在内核） ·
-代码生成工具的沙箱执行 · coding agent · 跨实例分布式限流 · gVisor / 微 VM 级隔离。
-理由与取舍见 `ROADMAP.md` 的"不做什么"。
+MCP Server · **对等** Multi-Agent 编排（层级式的子员工委派与有向父子核是另一回事，见 ADR 0008）·
+不内置向量数据库 / 向量索引 · 内置 UI（桌面壳在 `shell/`，不在内核）·
+内核内执行生成代码（代码工具只在宿主提供的 `ToolSandbox` 内执行，内核不内置执行器）· coding agent ·
+跨实例分布式限流 · gVisor / 微 VM 级隔离。准确、最新的边界以 [`architecture.md`](architecture.md) 第 7 节为准。
 
 ## 九、已知边界（没验证的，不假装验证过）
 
