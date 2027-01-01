@@ -49,6 +49,9 @@ site/
 clients/node/node_modules/
 clients/node/dist/
 
+# Java 示例的字节码（run.py 与 CI 都编译到临时目录，这里只是兜底，防止手动 javac 时误提交）
+*.class
+
 # host_e 销售 CRM 演示数据（运行时生成，不入库）
 examples/host_e_sales_crm/crm_data.json
 examples/host_e_sales_crm/route_learning.json

@@ -8,7 +8,7 @@ This file is a **version-level English summary** for international readers. Line
 
 | Version | Date | English summary |
 |---|---|---|
-| Unreleased | — | — |
+| Unreleased | — | A zero-dependency Java stdio MCP example (`examples/host_p_java_mcp/`, exit 2 without a JDK, compiled into a temp dir) and an optional `javac` + `run.py` CI workflow for it. |
 | [v1.0.0](docs/releases/v1.0.0.md) | 2026-12-30 | First 1.0 milestone release rolling up the accumulated Unreleased features (code tool sandbox/composer, semantic tool discovery, contextual bandit routing, clarification loop, etc.) plus `estimate_tokens` LRU caching and reference-based tool-schema budget cost caching in ReAct. |
 | [v0.62.9](docs/releases/v0.62.9.md) | 2026-12-25 | Sync model-visible `tools_schema` during ReAct loop when host-side code registers/unregisters tools directly on the registry (fixes external `load_tools` schemas never reaching the model). |
 | [v0.62.8](docs/releases/v0.62.8.md) | 2026-12-24 | Economic context budget (opt-in `count_tools_in_budget` including tool schemas in budget/compaction triggers) and cache-friendly `transient_at_tail` transient injection; configurable `context_max_chars` / `context_max_tokens`; Anthropic thinking blocks replayed across tool turns. |
