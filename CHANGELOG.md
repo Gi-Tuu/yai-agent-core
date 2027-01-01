@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **#220 Java 宿主示例**：`examples/host_p_java_mcp/`（零依赖 Java stdio server +
+  Python AgentCore；无 JDK 退出码 2）。`run.py` 把 `Main.java` 编译到临时目录，
+  仓库不留 `.class`；无 JDK 分支有离线测试（不依赖真实 JDK）。
+- **Java 示例可选 CI**：`.github/workflows/java-example.yml`，仅在示例/工作流变更时
+  `javac` 编译 + 运行 `run.py`；不加入 Python 必跑矩阵。
+
 ## [v1.0.0] - 2026-12-30
 
 ### Performance
