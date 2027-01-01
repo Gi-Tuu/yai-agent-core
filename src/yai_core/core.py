@@ -12,6 +12,7 @@ import functools
 import inspect
 import warnings
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,6 +40,7 @@ from yai_core.memory import InMemoryStore, MemoryVault, build_memory_tools
 from yai_core.metrics import MetricsRecorder
 from yai_core.policy import AllowlistPolicy
 from yai_core.policy.egress import egress_scope
+from yai_core.run_context import reset_run_id, set_run_id
 from yai_core.spi import (
     Channel,
     EmbeddingProvider,
@@ -123,6 +125,10 @@ class AgentCore:
         on_feedback: FeedbackHook | None = None,
         context_compaction: bool | CompactionPolicy = False,
         compaction_model: ModelProvider | None = None,
+        context_max_chars: int = 24000,
+        context_max_tokens: int = 0,
+        count_tools_in_budget: bool = False,
+        transient_at_tail: bool = False,
         cost_aware: bool = True,
         model_timeout: float | None = DEFAULT_MODEL_TIMEOUT,
         tool_timeout: float | None = None,
@@ -163,6 +169,8 @@ class AgentCore:
             full_schema_budget=full_schema_budget,
             tool_result_char_limit=tool_result_char_limit,
             context_compaction=context_compaction,
+            context_max_chars=context_max_chars,
+            context_max_tokens=context_max_tokens,
             cost_aware=cost_aware,
             model_timeout=model_timeout,
             tool_timeout=tool_timeout,
@@ -170,6 +178,7 @@ class AgentCore:
         ).validate()
         # 实例级任务串行锁：astream 全程持有，保证一个 core 内任务不在 await 点交错。
         self._task_lock = asyncio.Lock()
+        self._task_lock_owner: asyncio.Task[Any] | None = None
         self.model = model
         # 诊断回调转发给验收旁路（验收失败只发诊断，不影响任务结果）。
         self.on_diagnostic = on_diagnostic
@@ -282,6 +291,10 @@ class AgentCore:
             compaction_policy=comp_policy,
             # 摘要专用模型：None 时压缩走主模型；可注入更便宜的小模型省钱。
             compaction_model=compaction_model,
+            context_max_chars=context_max_chars,
+            context_max_tokens=context_max_tokens,
+            count_tools_in_budget=count_tools_in_budget,
+            transient_at_tail=transient_at_tail,
             # 成本·延迟感知选档：默认开启（该花才花）；cost_aware=False 时恒 standard。
             tier_policy=TierPolicy() if cost_aware else None,
             # 单次模型调用硬超时（秒）；None=关闭，交给模型客户端自身超时。
@@ -301,6 +314,8 @@ class AgentCore:
             host_state=self.host_state,
             tool_output_guard=tool_output_guard,
         )
+        self.context_max_chars = context_max_chars
+        self.context_max_tokens = context_max_tokens
         self.cost_aware = cost_aware
         self.model_timeout = model_timeout
         self.budget = budget
@@ -319,6 +334,22 @@ class AgentCore:
         self._task_subject: Subject | None = None
 
     # ---------- 生命周期 ----------
+
+    @asynccontextmanager
+    async def _holding_task_lock(self) -> AsyncIterator[None]:
+        """实例串行锁；同一任务重入时立即报错，而不是在锁上自死锁。"""
+        current = asyncio.current_task()
+        if current is not None and self._task_lock_owner is current:
+            raise RuntimeError(
+                "AgentCore 重入：不能在 DONE 回调 / Channel.emit / 工具 handler 内"
+                "再次调用同一个 core 的 run/astream/aclose；请改用独立 core"
+            )
+        async with self._task_lock:
+            self._task_lock_owner = current
+            try:
+                yield
+            finally:
+                self._task_lock_owner = None
 
     async def aclose(self, *, close_shared: bool = False) -> None:
         """收尾：等在跑的任务结束后，关闭可关闭的资源。幂等，重复调用无副作用。
@@ -346,7 +377,7 @@ class AgentCore:
                 if candidate is not None and all(candidate is not seen for seen in targets):
                     targets.append(candidate)
         failures: list[str] = []
-        async with self._task_lock:
+        async with self._holding_task_lock():
             if self._closed:
                 return
             for resource in targets:
@@ -511,7 +542,11 @@ class AgentCore:
     # ---------- 运行 ----------
 
     async def astream(
-        self, task: str, *, subject: Subject | None = None
+        self,
+        task: str,
+        *,
+        subject: Subject | None = None,
+        run_id: str | None = None,
     ) -> AsyncIterator[AgentEvent]:
         """运行一个任务并流式产出事件。
 
@@ -540,7 +575,8 @@ class AgentCore:
         """
         # 流式宿主（网页/终端）也走这里，因此反馈闭环必须在 astream 收尾闭合，
         # 而不能只放在 run() 里——否则只消费事件流的宿主永远不会回灌学习。
-        async with self._task_lock:
+        run_token = set_run_id(run_id)
+        async with self._holding_task_lock():
             if self._closed:
                 raise RuntimeError("AgentCore 已关闭，不能运行任务")
             # 收据链按 run 起算（Task-1 ↔ Batch 2 契约）：每个任务的首条收据
@@ -663,6 +699,7 @@ class AgentCore:
                 run_error = exc
                 raise
             finally:
+                reset_run_id(run_token)
                 self._task_subject = None
                 self._metrics_finish(run_error)
                 # 仅在任务正常跑完时回灌；被取消（GeneratorExit/CancelledError）或
@@ -707,14 +744,20 @@ class AgentCore:
             ),
         ]
 
-    async def run(self, task: str, *, subject: Subject | None = None) -> RunResult:
+    async def run(
+        self,
+        task: str,
+        *,
+        subject: Subject | None = None,
+        run_id: str | None = None,
+    ) -> RunResult:
         events: list[AgentEvent] = []
         final_text = ""
         strategy: Strategy | None = None
         verification: VerificationResult | None = None
         status = "ok"
         error: str | None = None
-        async for event in self.astream(task, subject=subject):
+        async for event in self.astream(task, subject=subject, run_id=run_id):
             events.append(event)
             data = event.data
             if "strategy" in data:

@@ -87,6 +87,104 @@ without an embedder", and serves as a regression baseline when adding embedders 
 On this CPU: ingest 30ms, retrieve 2.3s. The upstream license is NOASSERTION — verify it before
 redistributing the dataset.
 
+### Lexical vs BGE-M3 semantic (`locomo_embedding_bench.py`, v0.43)
+
+Same 1,973 evaluable QA and evidence ids; local **bge-m3 ONNX int8** (1024-d, CLS pooling + L2),
+pure semantic via cosine top-k, hybrid via Reciprocal Rank Fusion (k=60) of lexical / semantic top-k:
+
+| Method | Recall@5 | Recall@10 | MRR |
+|---|---:|---:|---:|
+| Lexical (`recall`) | 0.3482 | 0.4163 | 0.2927 |
+| **BGE-M3 semantic (cosine)** | **0.5067** | **0.6066** | 0.4081 |
+| **RRF hybrid** | **0.5078** | 0.6064 | **0.4361** |
+
+Per category (R@5 / MRR, lexical → semantic → hybrid):
+
+| Category | n | Lexical | Semantic | Hybrid |
+|---|---:|---|---|---|
+| 1 multi-hop | 278 | .143 / .230 | .289 / .379 | .273 / .384 |
+| 2 temporal | 320 | .434 / .355 | .690 / .572 | .672 / .575 |
+| 3 open-domain | 89 | .139 / .161 | .298 / .238 | .275 / .270 |
+| 4 single-hop | 840 | .413 / .326 | .622 / .468 | .597 / .483 |
+| 5 adversarial | 446 | .335 / .251 | .335 / .230 | **.416 / .314** |
+
+**Takeaway**: the semantic channel lifts R@5 from 0.348 to 0.507 (+45%), with the largest gain on
+temporal questions; hybrid is best on MRR and adversarial questions (lexical backstops exact tokens).
+On this CPU with 8 threads: embed 96.9s, retrieve 3.2s, ingest 35ms. Boundary: retrieval metrics, not
+answer accuracy; BGE-M3 only changes the recall channel; the dataset is still not redistributed.
+
+### End-to-end QA (BGE-M3 recall + real model, v0.44)
+
+This wires the v0.43 semantic recall into answer generation: one vault per conversation, bge-m3
+semantic top-5 excerpts go into the prompt, the real model answers **only from those excerpts**,
+and SQuAD-style token F1 / Exact Match scores the result.
+
+- Model: `deepseek-v4.1-flash-1017` (OpenAI-compatible, from `.env`); one run, 1,973/1,973 succeeded;
+- Retrieval: bge-m3 (same as v0.43) top-5, Recall@5 = 0.5067;
+- Time: embed 88.5s + answers 261.2s (concurrency 8) + retrieval; total 368s (local CPU + API).
+
+| Scope | n | Recall@5 | F1 | EM |
+|---|---:|---:|---:|---:|
+| All (including adversarial) | 1,973 | 0.5067 | 0.2701 | 0.1500 |
+| **Answerable (cat 1–4)** | **1,527** | **0.5568** | **0.3480** | **0.1932** |
+
+Per category (recall / F1 / EM):
+
+| Category | n | Recall@5 | F1 | EM |
+|---|---:|---:|---:|---:|
+| 1 multi-hop | 278 | .2886 | .2789 | .0647 |
+| 2 temporal | 320 | .6901 | .1017 | .0156 |
+| 3 open-domain | 89 | .2984 | .1302 | .0674 |
+| 4 single-hop | 840 | .6222 | .4878 | .3167 |
+| 5 adversarial | 446 | .3352 | .0031 | .0022 |
+
+**How to read it**: single-hop (cat 4) has the best recall and answers (F1 .488); temporal recall is
+high (.690) but F1 is low because gold answers are absolute dates while the model often says
+"Last year/Yesterday" (token F1 does not accept relative time); adversarial golds are mostly
+empty/"Not mentioned", so F1 is not meaningful there and it is **excluded from the answerable
+aggregate**.
+
+**Boundaries**: F1/EM is lexical overlap, not semantic equivalence; no LLM judge; one model and one
+run; retrieval errors propagate into answers; the dataset is not redistributed; the model key stays
+in local `.env` and is never committed. Reproduce:
+`uv run python benchmarks/memory/locomo_e2e_bench.py --download --json --concurrency 8`.
+
+### Scoring upgrades: temporal normalization + LLM judge (v0.45)
+
+Raw F1/EM penalizes equivalent relative times ("Yesterday / Last year"). The new
+`locomo_e2e_judge.py` does **not regenerate answers**; it adds two scoring layers over existing
+predictions:
+
+- **temporal**: normalize relative expressions against the evidence turn's session date
+  (`session_N_date_time`) into `YYYY-MM-DD / YYYY-MM / YYYY`, then compare with gold;
+  non-temporal answers keep raw F1/EM.
+- **judge**: the same real model decides whether prediction and gold are semantically equivalent,
+  with the reference date in the prompt; outputs YES/NO.
+
+| Scope | n | Raw F1 | Temporal F1 | Raw EM | Temporal EM | LLM judge |
+|---|---:|---:|---:|---:|---:|---:|
+| All | 1,973 | 0.2701 | 0.3004 | 0.1500 | 0.1855 | 0.4070 |
+| **Answerable (cat 1–4)** | **1,527** | **0.3481** | **0.3872** | **0.1932** | **0.2390** | **0.4237** |
+
+Per category (raw F1 → temporal F1 / judge):
+
+| Category | n | Raw F1 | Temporal F1 | Judge |
+|---|---:|---:|---:|---:|
+| 1 multi-hop | 278 | .2789 | .2825 | .1906 |
+| 2 temporal | 320 | .1017 | **.2869** | .5094 |
+| 3 open-domain | 89 | .1302 | .1302 | .1461 |
+| 4 single-hop | 840 | .4878 | .4874 | .4976 |
+| 5 adversarial | 446 | .0031 | .0031 | .3498 |
+
+- Temporal normalization recognizes 92 expressions; cat 2 F1 rises from .102 to .287 (EM .016 → .231);
+- Judge scores .424 on answerable QA, above raw F1 (.348) and temporal F1 (.387); cat 5 is reported
+  separately and excluded from the aggregate;
+- Cost: 1,973 judge calls, ~**367s** at concurrency 8 (same order as answer generation); 0 failures.
+
+**Boundaries**: temporal normalization covers only parseable expressions (92/1,973); the judge is the
+same model grading itself and may prefer its own phrasing — not human ground truth; both depend on
+LoCoMo session dates and gold, so they are not directly comparable across datasets.
+
 ## Reproduce
 
 ```powershell

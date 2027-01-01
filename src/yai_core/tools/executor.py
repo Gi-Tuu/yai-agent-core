@@ -2,43 +2,42 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import hashlib
 import inspect
 import json
 import threading
 import time
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
 from typing import Any
 
 from yai_core.kernel.budget import BudgetExceeded
 from yai_core.policy.approval import (
-    DECISION_APPROVAL_REQUIRED,
-    DECISION_REJECT_INVALID_ARGUMENTS,
     argument_errors,
-    evaluate_approval,
 )
 from yai_core.policy.authorize import (
-    approval_context,
     authorize_tool_call,
-    confirm_with_context,
-    fill_prompt,
     policy_decision,
     snapshot_arguments,
 )
-from yai_core.policy.egress import check_egress, record_tool_output
-from yai_core.policy.redact import redact_arguments
+from yai_core.policy.egress import record_tool_output
+from yai_core.run_context import reset_call_id, set_call_id
 from yai_core.spi import Channel, PermissionDecision, PermissionPolicy, ToolSandbox
+from yai_core.tools.admission import _native_approval, _tighten, check_admission
+from yai_core.tools.cache_lookup import _CacheLookup, lookup_cache
 from yai_core.tools.code_tools import CodeToolManager
-from yai_core.tools.composer import resolve_args
+from yai_core.tools.composite import execute_composite
 from yai_core.tools.execution_audit import (
     ExecutionAudit,
-    event_error,
     event_preview,
     infer_status,
-    replay_preview,
+)
+from yai_core.tools.idempotency import IdempotencyCache, _IdempotencyError, _PermissionDependency
+from yai_core.tools.preview import (
+    _PreviewError,
+    approved_preview_failure,
+    preview_or_reject,
+    recheck_approved_preview,
 )
 from yai_core.tools.registry import ToolRegistry
 from yai_core.types import (
@@ -62,145 +61,14 @@ DEFAULT_TOOL_RESULT_CHARS = 16_000
 #: 跨进程/多实例去重仍由宿主负责。
 IDEMPOTENCY_CACHE_LIMIT = 256
 
-
-def _fingerprint_arguments(arguments: dict) -> str:
-    """参数指纹：同一个幂等键只认同一组参数，避免撞键时返回别人的结果。"""
-    raw = json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _composite_timeout_message(name: str, declared_ms: int) -> str:
-    """组合超时的统一话术：只停止等待，不承诺终止同步步骤的副作用。"""
-    return (
-        f"组合工具 {name} 超过声明的 {declared_ms}ms 未完成，已停止等待（不是强制终止）；"
-        "已完成步骤的副作用不会回滚，异步步骤会被取消，"
-        "同步步骤无法中断、可能仍在后台跑完"
-    )
-
-
-def bound_tool_result(
-    text: str, limit: int | None
-) -> tuple[str, bool, int]:
-    """把单个工具结果限制在 ``limit`` 字符内；返回 ``(text, truncated, original_chars)``。
-
-    - ``limit=None`` 或未超限时原样返回，``truncated=False``；
-    - 超限时保留"头 + 尾"，中间插入显式省略标记，让模型明确知道结果被截断
-      （与 payload_guard 的有界裁剪理念一致，绝不静默删改）；
-    - 保证返回文本长度严格不超过 ``limit``。
-    """
-    original_chars = len(text)
-    if limit is None or original_chars <= limit:
-        return text, False, original_chars
-
-    head_budget = int(limit * 0.7)
-    tail_budget = limit - head_budget
-    head = text[:head_budget]
-    tail = text[original_chars - tail_budget :]
-
-    def _join(head_part: str) -> str:
-        omitted = original_chars - len(head_part) - tail_budget
-        marker = f"\n…[工具结果过长，已省略 {omitted} 字符，以下为结尾部分]…\n"
-        return head_part + marker + tail
-
-    bounded = _join(head)
-    # marker 长度随 omitted 位数变化，必要时从头部再收紧，确保严格不越上界。
-    while len(bounded) > limit and head_budget > 0:
-        head_budget -= 1
-        head = text[:head_budget]
-        bounded = _join(head)
-    return bounded, True, original_chars
-
-
-class ToolTimeoutError(RuntimeError):
-    """工具 handler 超过 ``handler_timeout``。"""
-
-
-class _PreviewError(RuntimeError):
-    """宿主声明的变更预览无法生成；审批不能建立在未知变更上。"""
-
-
-class _IdempotencyError(RuntimeError):
-    """宿主声明的幂等键生成器失败；不能假装这次调用可去重。"""
-
-
-@dataclass(frozen=True)
-class _PermissionDependency:
-    """仅存于进程内缓存的权限依据，不进入事件、收据或模型正文。"""
-
-    name: str
-    spec: ToolSpec
-    arguments: dict[str, Any] | None
-
-
-@dataclass(frozen=True)
-class _CacheLookup:
-    """一次幂等查找的结果；hit 非空表示可直接返回 (ok, text)。"""
-
-    key: str
-    fingerprint: str
-    hit: tuple[bool, str] | None = None
-
-
-def _consume_abandoned_result(future: asyncio.Future[Any]) -> None:
-    """被超时放弃的线程任务：把结果/异常取出来丢掉。
-
-    不取的话，后台线程之后抛错会留下 "exception was never retrieved" 的噪音，
-    运维看到会以为还有一个没处理的故障。
-    """
-    if not future.cancelled():
-        future.exception()
-
-
-def _check_timeout(value: Any, label: str) -> None:
-    if value is None:
-        return
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-        raise ValueError(f"{label} 必须是正数或 None")
-
-
-def _native_approval(spec: ToolSpec, arguments: dict[str, Any]) -> GateDecision | None:
-    """宿主只写了数据（``governance.approval``）时，由内核自己判一次要不要问人。
-
-    没声明审批就返回 ``None``（"这层没意见"），事件形状与加了这块功能之前一字不差；
-    ``allow`` 同样折回 ``None``，不让"声明了但没命中"污染审计载荷。
-    """
-    policy = spec.governance.approval
-    if policy is None:
-        return None
-    outcome = evaluate_approval(policy, arguments, spec.input_schema)
-    if outcome.decision == DECISION_REJECT_INVALID_ARGUMENTS:
-        return GateDecision(reject=f"调用被审批闸拒绝：{outcome.reason}", reason=outcome.reason)
-    if outcome.decision == DECISION_APPROVAL_REQUIRED:
-        return GateDecision(
-            require_approval=True, reason=outcome.reason, prompt=outcome.prompt
-        )
-    return None
-
-
-def _tighten(
-    gate: GateDecision | None, native: GateDecision | None
-) -> GateDecision | None:
-    """合并同一工具的函数级闸（``gate``）与数据级闸（``approval``），**取更严的那个**。
-
-    两个来源都可能同时存在：``gate`` 由宿主/集成层现场算，``approval`` 是随清单走的声明。
-    谁都不比谁弱，所以不能"有 gate 就当 approval 不存在"——那等于声明了的保护内核没做。
-    合并只会让闸门更严：拒绝取并、要问人取或、话术与描述性字段先到先得。
-    """
-    if gate is None:
-        return native
-    if native is None:
-        return gate
-    rejects = [text for text in (gate.reject, native.reject) if text]
-    reasons = [text for text in (gate.reason, native.reason) if text]
-    return GateDecision(
-        reject="；".join(dict.fromkeys(rejects)),
-        require_approval=gate.require_approval or native.require_approval,
-        reason="；".join(dict.fromkeys(reasons)),
-        prompt=gate.prompt or native.prompt,
-        risk=gate.risk or native.risk,
-        scope=gate.scope or native.scope,
-        target=gate.target or native.target,
-    )
+from yai_core.tools.result import (  # noqa: E402,F401 - re-exported for compatibility
+    ToolTimeoutError,
+    _check_timeout,
+    _composite_timeout_message,
+    _consume_abandoned_result,
+    _fingerprint_arguments,
+    bound_tool_result,
+)
 
 
 class ToolExecutor:
@@ -245,10 +113,7 @@ class ToolExecutor:
         self._rate_lock = threading.Lock()
         # 每条结果同时绑定参数指纹和首次调用的权限依赖（含嵌套子调用）。
         # 依赖随同一 LRU 条目淘汰，不另建无界缓存。
-        self._idempotent_cache: OrderedDict[
-            tuple[str, str],
-            tuple[bool, str, ReceiptStatus, str, str, tuple[_PermissionDependency, ...]],
-        ] = OrderedDict()
+        self._idempotency = IdempotencyCache(IDEMPOTENCY_CACHE_LIMIT)
 
     def _effective_timeout(self, spec: ToolSpec) -> float | None:
         """这次调用的实际上墙超时：全局 ``handler_timeout`` 与工具自声明的更严一档。
@@ -391,42 +256,6 @@ class ToolExecutor:
             raise _IdempotencyError("幂等键必须是非空字符串（或 None）")
         return value.strip()
 
-    def _cache_get(
-        self, tool: str, key: str, fingerprint: str
-    ) -> tuple[
-        tuple[bool, str, ReceiptStatus, str, tuple[_PermissionDependency, ...]], bool
-    ] | None:
-        """返回 (缓存结果及权限依赖, 参数是否与首次执行一致)。"""
-        if not key:
-            return None
-        cached = self._idempotent_cache.pop((tool, key), None)
-        if cached is None:
-            return None
-        self._idempotent_cache[(tool, key)] = cached
-        ok, text, status, error, cached_fingerprint, dependencies = cached
-        return (ok, text, status, error, dependencies), cached_fingerprint == fingerprint
-
-    def _cache_put(
-        self,
-        tool: str,
-        key: str,
-        fingerprint: str,
-        *,
-        ok: bool,
-        text: str,
-        status: ReceiptStatus,
-        error: str = "",
-        dependencies: list[_PermissionDependency],
-    ) -> None:
-        if not key or status == "not_started":
-            return
-        self._idempotent_cache.pop((tool, key), None)
-        self._idempotent_cache[(tool, key)] = (
-            ok, text, status, error, fingerprint, tuple(dependencies)
-        )
-        while len(self._idempotent_cache) > IDEMPOTENCY_CACHE_LIMIT:
-            self._idempotent_cache.popitem(last=False)
-
     async def _replay_dependency_rejection(
         self, dependencies: tuple[_PermissionDependency, ...], subject: Any
     ) -> str:
@@ -470,7 +299,7 @@ class ToolExecutor:
         """任务边界：重置收据链根，让单次 run 的收据链可独立校验。
 
         由 ``AgentCore.astream`` 在获得实例锁后调用；不清理幂等缓存
-        （幂等缓存跨任务复用是刻意行为）。
+        （幂等缓存跨任务复用是刻意行为）。run 上下文由 AgentCore 设置。
         """
         self._audit.begin_run()
 
@@ -497,21 +326,27 @@ class ToolExecutor:
         # 验证全部作用于同一份副本——调用方的字典从此不被改写，验证的也是
         # "实际执行的那组参数"而不是调用方稍后可能改掉的对象。
         arguments = snapshot_arguments(arguments)
-        events, ok, text = await self._execute_impl(
-            name,
-            arguments,
-            subject=subject,
-            budget=budget,
-            call_id=call_id,
-            _trace=_trace,
-            _timeout=_timeout,
-        )
-        if not ok:
-            ok, text = await self._audit.apply_postcondition(name, arguments, events, ok, text)
-            # 失败文案（错误消息）里也可能带 URL；成功路径已在 _execute_impl
-            # 按结构化结果记录，不再用 JSON 转义后的文本重复记录。
-            record_tool_output(text)
-        return events, ok, text
+        token = set_call_id(call_id or None)
+        try:
+            events, ok, text = await self._execute_impl(
+                name,
+                arguments,
+                subject=subject,
+                budget=budget,
+                call_id=call_id,
+                _trace=_trace,
+                _timeout=_timeout,
+            )
+            if not ok:
+                ok, text = await self._audit.apply_postcondition(
+                    name, arguments, events, ok, text
+                )
+                # 失败文案（错误消息）里也可能带 URL；成功路径已在 _execute_impl
+                # 按结构化结果记录，不再用 JSON 转义后的文本重复记录。
+                record_tool_output(text)
+            return events, ok, text
+        finally:
+            reset_call_id(token)
 
     def _check_admission(
         self,
@@ -523,87 +358,9 @@ class ToolExecutor:
         started: float,
         call_id: str,
     ) -> tuple[GateDecision | None, str | None]:
-        """工具自带闸、外发来源、参数校验三道前置闸。
-
-        频率上限不在这里判定：它必须在授权通过之后才扣配额，否则被策略
-        拒绝的调用也能耗尽配额（多租户 DoS）。
-        """
-        gate_fn = spec.governance.gate
-        try:
-            decision = gate_fn(arguments, subject) if gate_fn is not None else None
-            decision = _tighten(decision, _native_approval(spec, arguments))
-        except Exception as exc:  # noqa: BLE001 - 宿主回调异常必须失败关闭
-            reason = f"工具 {name} 的准入闸异常，已失败关闭：{type(exc).__name__}"
-            events.append(self._audit.denied_event(spec, name, arguments, reason, "gate"))
-            self._audit.fail(
-                events, spec=spec, name=name, call_id=call_id,
-                started=started, message=reason,
-            )
-            return None, reason
-        if decision is not None and decision.reject:
-            events.append(
-                self._audit.denied_event(spec, name, arguments, decision.reject, "gate")
-            )
-            self._audit.fail(
-                events, spec=spec, name=name, call_id=call_id,
-                started=started, message=decision.reject,
-            )
-            return decision, decision.reject
-
-        egress_reason = check_egress(spec, arguments)
-        if egress_reason is not None:
-            events.append(
-                self._audit.denied_event(spec, name, arguments, egress_reason, "egress")
-            )
-            self._audit.fail(
-                events, spec=spec, name=name, call_id=call_id,
-                started=started, message=egress_reason,
-            )
-            return decision, egress_reason
-
-        errors = argument_errors(arguments, spec.input_schema)
-        if errors:
-            message = f"工具 {name} 的调用参数不合法：" + "；".join(errors)
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                message=message,
-                flags={"invalid_arguments": True},
-            )
-            return decision, message
-
-        # 频率上限先"只查不扣"：真正扣配额要等授权通过（否则被策略拒绝的调用
-        # 也能耗尽配额）。这里只判定本次是否已满，满则直接失败关闭。
-        rate_hint = spec.governance.rate_limit
-        if rate_hint is not None and self._rate_limit_full(name, rate_hint):
-            message = (
-                f"工具 {name} 超出调用频率上限"
-                f"（{rate_hint.count} 次 / {rate_hint.window}），本次未执行"
-            )
-            events.append(
-                AgentEvent(
-                    EventType.TOOL_RESULT,
-                    {"tool": name, "ok": False, "error": message, "rate_limited": True},
-                )
-            )
-            events.append(
-                self._audit.denied_event(spec, name, arguments, message, "rate_limit")
-            )
-            self._audit.attach(
-                events,
-                self._audit.receipt(
-                    call_id=call_id,
-                    tool=name,
-                    status="not_started",
-                    started=started,
-                    error=message,
-                ),
-            )
-            return decision, message
-        return decision, None
+        return check_admission(
+            self, spec, name, arguments, subject, events, started, call_id
+        )
 
     def _record_rate_limit(self, name: str, hint: Any) -> None:
         """授权通过后扣一次配额（与 _rate_limit_full 共用同一滑动窗口）。"""
@@ -632,109 +389,18 @@ class ToolExecutor:
         started: float,
         call_id: str,
     ) -> _CacheLookup:
-        """幂等键生成与缓存重放；命中时直接给出 (ok, text)。"""
-        try:
-            idempotency_key = await self._idempotency_key(spec, arguments, subject)
-        except _IdempotencyError as exc:
-            message = str(exc)
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                message=message,
-                flags={"receipt_failed": True},
-            )
-            return _CacheLookup("", "", (False, message))
-
-        fingerprint = _fingerprint_arguments(arguments) if idempotency_key else ""
-        cached = self._cache_get(name, idempotency_key, fingerprint)
-        if cached is None:
-            return _CacheLookup(idempotency_key, fingerprint)
-
-        cached_result, same_arguments = cached
-        ok, cached_text, cached_status, cached_error, dependencies = cached_result
-        # 子缓存也必须把历史依赖传给父组合，包括父组合稍后超时的路径。
-        trace[trace_start:] = dependencies
-        if not same_arguments:
-            message = (
-                f"幂等键 {idempotency_key!r} 已用于另一组参数，拒绝重放；"
-                "不同操作请使用不同的幂等键"
-            )
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                key=idempotency_key,
-                message=message,
-                flags={"idempotency_conflict": True},
-            )
-            return _CacheLookup(idempotency_key, fingerprint, (False, message))
-
-        # 重放只交付已有结果，不再弹审批；但当前策略的 DENY 仍然生效——
-        # 缓存是去重，不是绕过权限收紧的后门。
-        if (
-            await policy_decision(self.policy, name, arguments, subject)
-            == PermissionDecision.DENY
-        ):
-            message = f"权限策略拒绝执行工具 {name}"
-            events.append(
-                self._audit.denied_event(spec, name, arguments, message, "policy")
-            )
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                key=idempotency_key,
-                message=message,
-                flags={"replay_denied": True},
-            )
-            return _CacheLookup(idempotency_key, fingerprint, (False, message))
-        rejection = await self._replay_dependency_rejection(dependencies, subject)
-        if rejection:
-            events.append(self._audit.denied_event(
-                spec, name, arguments, rejection, "replay_dependency"
-            ))
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                key=idempotency_key,
-                message=rejection,
-                flags={"replay_denied": True},
-            )
-            return _CacheLookup(idempotency_key, fingerprint, (False, rejection))
-
-        receipt = self._audit.receipt(
-            call_id=call_id,
-            tool=name,
-            status=cached_status,
-            started=started,
-            key=idempotency_key,
-            error=cached_error,
-            replayed=True,
+        return await lookup_cache(
+            self,
+            spec,
+            name,
+            arguments,
+            subject,
+            events,
+            trace,
+            trace_start,
+            started,
+            call_id,
         )
-        payload: dict[str, Any] = {
-            "tool": name,
-            "ok": ok,
-            "replayed": True,
-            "receipt": receipt.to_dict(),
-        }
-        if ok:
-            payload["preview"] = replay_preview(spec, cached_text)
-            payload["truncated"] = False
-            payload["result_chars"] = len(cached_text)
-        else:
-            payload["error"] = event_error(spec, cached_text)
-        events.append(AgentEvent(EventType.TOOL_RESULT, payload))
-        return _CacheLookup(idempotency_key, fingerprint, (ok, cached_text))
 
     async def _preview_or_reject(
         self,
@@ -747,22 +413,9 @@ class ToolExecutor:
         call_id: str,
         key: str,
     ) -> tuple[ChangePreview | None, str | None]:
-        """生成审批预览；失败时按失败关闭返回拒绝原因。"""
-        try:
-            return await self._generate_preview(spec, arguments, subject), None
-        except _PreviewError as exc:
-            message = str(exc)
-            self._audit.fail(
-                events,
-                spec=spec,
-                name=name,
-                call_id=call_id,
-                started=started,
-                key=key,
-                message=message,
-                flags={"preview_failed": True},
-            )
-            return None, message
+        return await preview_or_reject(
+            self, spec, name, arguments, subject, events, started, call_id, key
+        )
 
     async def _recheck_approved_preview(
         self,
@@ -777,20 +430,19 @@ class ToolExecutor:
         call_id: str,
         key: str,
     ) -> str | None:
-        """审批后复核预览 token：目标或参数变了就不能执行。"""
-        if preview is None or not any(
-            event.type == EventType.PERMISSION_ASKED for event in auth_events
-        ):
-            return None
-        message, flags = await self._approved_preview_failure(
-            spec, arguments, subject, preview
+        return await recheck_approved_preview(
+            self,
+            spec,
+            name,
+            arguments,
+            subject,
+            preview,
+            auth_events,
+            events,
+            started,
+            call_id,
+            key,
         )
-        if message is not None:
-            self._audit.fail(
-                events, spec=spec, name=name, call_id=call_id,
-                started=started, key=key, message=message, flags=flags,
-            )
-        return message
 
     async def _approved_preview_failure(
         self,
@@ -799,19 +451,7 @@ class ToolExecutor:
         subject: Any,
         preview: ChangePreview,
     ) -> tuple[str | None, dict[str, Any]]:
-        """只复核并返回原因和标记；事件与收据归调用方所有。"""
-        try:
-            current_preview = await self._generate_preview(spec, arguments, subject)
-        except _PreviewError as exc:
-            return str(exc), {"preview_failed": True}
-        assert current_preview is not None
-        if current_preview.token != preview.token:
-            return (
-                "审批所依据的变更预览已失效（确认后目标或参数发生了变化），"
-                "本次未执行；请重新发起以查看最新预览并再次确认",
-                {"preview_stale": True},
-            )
-        return None, {}
+        return await approved_preview_failure(self, spec, arguments, subject, preview)
 
     def _finalize_execution(
         self,
@@ -834,7 +474,7 @@ class ToolExecutor:
             key=key, error=error,
         ))
         if status != "not_started":
-            self._cache_put(
+            self._idempotency.put(
                 name, key, fingerprint, dependencies=dependencies,
                 ok=ok, text=text, status=status, error=error,
             )
@@ -915,6 +555,7 @@ class ToolExecutor:
 
         if spec.source == "composite" and spec.steps:
             self._record_rate_limit(name, spec.governance.rate_limit)
+            progress: dict[str, Any] = {}
             declared = spec.governance.timeout_ms
             if declared is None:
                 comp_events, ok, text = await self._execute_composite(
@@ -927,6 +568,7 @@ class ToolExecutor:
                     preview=preview,
                     call_id=call_id,
                     trace=trace,
+                    progress=progress,
                 )
             else:
                 timeout = declared / 1000.0
@@ -942,9 +584,46 @@ class ToolExecutor:
                             preview=preview,
                             call_id=call_id,
                             trace=trace,
+                            progress=progress,
                         )
                 except TimeoutError:
                     message = _composite_timeout_message(spec.name, declared)
+                    if progress.get("tool"):
+                        # 外层 deadline 打断在途步骤时，该步骤的局部事件尚未返回；
+                        # 先补 TOOL_CALL，再补 unknown 终态，避免审计链跳过它。
+                        events.append(
+                            AgentEvent(
+                                EventType.TOOL_CALL,
+                                {
+                                    "tool": progress["tool"],
+                                    "arguments": progress.get("arguments", {}),
+                                    "call_id": progress.get("call_id", ""),
+                                    "composite_step": progress.get("index"),
+                                    "timed_out": True,
+                                },
+                            )
+                        )
+                        step_receipt = self._audit.receipt(
+                            call_id=str(progress.get("call_id") or ""),
+                            tool=str(progress["tool"]),
+                            status="unknown",
+                            started=float(progress.get("started", started)),
+                            error=message,
+                        )
+                        events.append(
+                            AgentEvent(
+                                EventType.TOOL_RESULT,
+                                {
+                                    "tool": progress["tool"],
+                                    "ok": False,
+                                    "error": message,
+                                    "timed_out": True,
+                                    "status": "unknown",
+                                    "step_index": progress.get("index"),
+                                    "receipt": step_receipt.to_dict(),
+                                },
+                            )
+                        )
                     events.append(
                         AgentEvent(
                             EventType.TOOL_RESULT,
@@ -1247,185 +926,18 @@ class ToolExecutor:
         preview: ChangePreview | None = None,
         call_id: str = "",
         trace: list[_PermissionDependency],
+        progress: dict[str, Any] | None = None,
     ) -> tuple[list[AgentEvent], bool, str]:
-        """执行组合工具：逐步编排内部工具，每一步都递归走完整权限链路。
-
-        组合工具本身不产生新原始能力，因此不再对组合名做一次权限检查
-        （那会让用户看到一个黑盒名字）；权限精确落到每一步的内部工具上。
-
-        例外：**组合工具自己声明了审批要求**（``gate`` 或 ``approval`` 抬出来的
-        ``require_approval``）。那是宿主写明"这整条工作流开工前要问一次"，
-        不是黑盒——所以这一步真的去问，绝不静默丢掉这份保护。问的时候只走
-        :meth:`Channel.confirm`，不再跑一遍策略（策略对黑盒名字的判断仍然不做）。
-        """
-        # 由调用方传入同一个事件列表：工作流超时被取消时，已执行步骤的事件
-        # 必须仍然可见——副作用发生了，审计链不能只剩一句"超时"。
-        events = [] if events is None else events
-        steps = spec.steps
-        if not steps:
-            return events, False, f"组合工具 {spec.name} 缺少步骤"
-        # 声明超时不仅要包住整条工作流，还要下发到每个步骤：同步 handler 默认在
-        # 事件循环线程里直接跑，外包的超时在它返回前根本没机会触发。
-        declared = spec.governance.timeout_ms
-        if declared is None:
-            deadline = None
-        else:
-            deadline = asyncio.get_running_loop().time() + declared / 1000.0
-        step_names = [step.tool for step in steps]
-        # 对外副本按**组合工具自己的声明**脱敏（与 authorize 同一口径）：
-        # 宿主在清单上写了 sensitive，就不能因为这条路走了组合分支而失效。
-        # 执行用的 arguments 保持真值，脱敏只影响"别人看见什么"。
-        shown = redact_arguments(
+        return await execute_composite(
+            self,
+            spec,
             arguments,
-            spec.governance.sensitive,
-            broad=spec.governance.audit_sensitive,
+            subject,
+            decision,
+            budget=budget,
+            events=events,
+            preview=preview,
+            call_id=call_id,
+            trace=trace,
+            progress=progress,
         )
-        if decision is not None and decision.require_approval:
-            asked = redact_arguments(arguments, spec.governance.sensitive)
-            payload: dict[str, Any] = {
-                "tool": spec.name,
-                "arguments": asked,
-                "steps": step_names,
-                "approval_required": True,
-                "reason": decision.reason,
-            }
-            if decision.prompt:
-                payload["prompt"] = fill_prompt(decision.prompt, asked)
-            for key, value in (
-                ("risk", decision.risk),
-                ("scope", decision.scope),
-                ("target", decision.target),
-            ):
-                if value:
-                    payload[key] = value
-            preview_data = preview.to_dict() if preview is not None else None
-            if preview_data:
-                payload["preview"] = preview_data
-            events.append(AgentEvent(EventType.PERMISSION_ASKED, payload))
-            # 与 authorize_tool_call 同一个口径：通道声明了旗标才递第三个参数。
-            shown_for_channel = redact_arguments(arguments, spec.governance.sensitive)
-            context = approval_context(
-                spec.name,
-                require_approval=True,
-                reason=decision.reason,
-                prompt=payload.get("prompt", ""),
-                risk=decision.risk,
-                scope=decision.scope,
-                target=decision.target,
-                preview=preview_data,
-            )
-            approved = await confirm_with_context(
-                self.channel, spec.name, shown_for_channel, context
-            )
-            if not approved:
-                message = f"用户/宿主拒绝执行工具 {spec.name}"
-                events.append(
-                    self._audit.denied_event(
-                        spec, spec.name, arguments, message, "approval"
-                    )
-                )
-                return events, False, message
-            if preview is not None:
-                preview_failure, flags = await self._approved_preview_failure(
-                    spec, arguments, subject, preview
-                )
-                if preview_failure is not None:
-                    events.append(AgentEvent(
-                        EventType.TOOL_RESULT,
-                        {"tool": spec.name, "ok": False, "error": preview_failure, **flags},
-                    ))
-                    return events, False, preview_failure
-        events.append(
-            AgentEvent(
-                EventType.TOOL_COMPOSED,
-                {"tool": spec.name, "steps": step_names, "arguments": shown},
-            )
-        )
-
-        step_results: list[Any] = []
-        context = {"input": arguments, "steps": step_results}
-        for index, step in enumerate(steps):
-            try:
-                resolved = resolve_args(step.args, context)
-            except Exception as exc:  # noqa: BLE001 - 编排错误要回灌而非崩溃
-                events.append(
-                    AgentEvent(
-                        EventType.TOOL_RESULT,
-                        {"tool": spec.name, "ok": False,
-                         "error": f"第 {index + 1} 步参数解析失败: {exc}"},
-                    )
-                )
-                return events, False, f"组合工具 {spec.name} 第 {index + 1} 步参数解析失败: {exc}"
-
-            step_call_id = f"{call_id}:{index}" if call_id else ""
-            step_timeout = None
-            if deadline is not None:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    assert declared is not None
-                    message = _composite_timeout_message(spec.name, declared)
-                    events.append(
-                        AgentEvent(
-                            EventType.TOOL_RESULT,
-                            {
-                                "tool": spec.name,
-                                "ok": False,
-                                "error": message,
-                                "timed_out": True,
-                            },
-                        )
-                    )
-                    return events, False, message
-                step_timeout = remaining
-            try:
-                sub_events, ok, sub_text = await self.execute(
-                    step.tool,
-                    resolved,
-                    subject=subject,
-                    budget=budget,
-                    call_id=step_call_id,
-                    _trace=trace,
-                    _timeout=step_timeout,
-                )
-            except BudgetExceeded as exc:
-                # 预算硬熔断要继续冒泡到 AgentLoop 统一收尾，但本组合已经密封的
-                # 子收据不能丢：把已积累的事件挂到异常上（组合自身的事件在前，
-                # 子步骤的部分事件在后），由 AgentLoop 在熔断收尾时补发，
-                # 否则导出的收据链会因缺环而校验失败。
-                exc.partial_events = events + list(exc.partial_events)
-                raise
-            events.extend(sub_events)
-            if not ok:
-                events.append(
-                    AgentEvent(
-                        EventType.TOOL_RESULT,
-                        {"tool": spec.name, "ok": False,
-                         "error": f"第 {index + 1} 步（{step.tool}）失败: {sub_text}"},
-                    )
-                )
-                return (
-                    events,
-                    False,
-                    f"组合工具 {spec.name} 在第 {index + 1} 步（{step.tool}）失败：{sub_text}",
-                )
-            try:
-                step_results.append(json.loads(sub_text))
-            except (json.JSONDecodeError, TypeError):
-                step_results.append(sub_text)
-
-        final = {"steps": step_results}
-        text = json.dumps(final, ensure_ascii=False, default=str)
-        text, truncated, result_chars = self._bound(text)
-        events.append(
-            AgentEvent(
-                EventType.TOOL_RESULT,
-                {
-                    "tool": spec.name,
-                    "ok": True,
-                    "preview": event_preview(spec, final, text),
-                    "truncated": truncated,
-                    "result_chars": result_chars,
-                },
-            )
-        )
-        return events, True, text

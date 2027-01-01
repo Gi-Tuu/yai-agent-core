@@ -9,11 +9,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hmac
+import inspect
 import os
+import re
+import weakref
+from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any
 
 try:
-    from fastapi import FastAPI
+    from fastapi import FastAPI, HTTPException, Request
     from fastapi.responses import JSONResponse, PlainTextResponse
     from pydantic import BaseModel
 except ImportError as exc:  # pragma: no cover - 仅在缺少可选依赖时触发
@@ -43,8 +51,134 @@ _LIMITED_METHOD = "POST"
 _LIMITED_PATHS = frozenset({"/v1/agent/run"})
 
 
+class _SessionCorePool:
+    """按 session 键惰性创建 core；LRU 淘汰只关空闲 core，不关运行中的 core。"""
+
+    def __init__(self, factory: Callable[[str], Any], max_sessions: int) -> None:
+        if max_sessions <= 0:
+            raise ValueError("max_sessions 必须是正整数")
+        self._factory = factory
+        self._max_sessions = max_sessions
+        self._cores: OrderedDict[str, Any] = OrderedDict()
+        self._active: dict[str, int] = {}
+        self._creating: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self._lock = asyncio.Lock()
+
+    @staticmethod
+    def _validate(session_key: str) -> str:
+        key = (session_key or "").strip()
+        if not key or len(key) > 256 or not re.fullmatch(r"[A-Za-z0-9._:-]+", key):
+            raise HTTPException(
+                status_code=400,
+                detail="session_id 必须是 1-128 位 [A-Za-z0-9._:-] 字符",
+            )
+        return key
+
+    def _pop_idle_over_limit_locked(self) -> list[Any]:
+        evicted: list[Any] = []
+        while len(self._cores) > self._max_sessions:
+            victim = next(
+                (
+                    key
+                    for key in self._cores
+                    if self._active.get(key, 0) == 0
+                ),
+                None,
+            )
+            if victim is None:
+                break
+            evicted.append(self._cores.pop(victim))
+        return evicted
+
+    async def acquire(self, session_key: str) -> Any:
+        key = self._validate(session_key)
+        evicted: list[Any] = []
+        async with self._lock:
+            core = self._cores.get(key)
+            if core is not None:
+                self._cores.move_to_end(key)
+                self._active[key] = self._active.get(key, 0) + 1
+                evicted = self._pop_idle_over_limit_locked()
+        if core is not None:
+            for old_core in evicted:
+                await self._close(old_core)
+            return core
+
+        # 不同的 session 用各自的创建锁：工厂慢时只串行同一 session 的首次创建，
+        # 不会阻塞其他 session。
+        create_lock = self._creating.get(key)
+        if create_lock is None:
+            create_lock = asyncio.Lock()
+            self._creating[key] = create_lock
+        async with create_lock:
+            async with self._lock:
+                core = self._cores.get(key)
+                if core is not None:
+                    self._cores.move_to_end(key)
+                    self._active[key] = self._active.get(key, 0) + 1
+                    evicted = self._pop_idle_over_limit_locked()
+            if core is None:
+                created = self._factory(key)
+                core = await created if inspect.isawaitable(created) else created
+                stale: Any = None
+                async with self._lock:
+                    existing = self._cores.get(key)
+                    if existing is not None:
+                        stale, core = core, existing
+                    else:
+                        self._cores[key] = core
+                    self._cores.move_to_end(key)
+                    self._active[key] = self._active.get(key, 0) + 1
+                    evicted = self._pop_idle_over_limit_locked()
+                if stale is not None:
+                    await self._close(stale)
+        for old_core in evicted:
+            await self._close(old_core)
+        return core
+
+    async def release(self, session_key: str) -> None:
+        key = (session_key or "").strip()
+        async with self._lock:
+            count = self._active.get(key, 0) - 1
+            if count > 0:
+                self._active[key] = count
+            else:
+                self._active.pop(key, None)
+            evicted = self._pop_idle_over_limit_locked()
+        for old_core in evicted:
+            await self._close(old_core)
+
+    @staticmethod
+    async def _close(core: Any) -> None:
+        closer = getattr(core, "aclose", None) or getattr(core, "close", None)
+        if callable(closer):
+            with contextlib.suppress(Exception):
+                result = closer()
+                if inspect.isawaitable(result):
+                    await result
+        memory = getattr(core, "memory", None)
+        mem_close = getattr(memory, "close", None)
+        if callable(mem_close):
+            with contextlib.suppress(Exception):
+                mem_close()
+
+    async def close_all(self) -> None:
+        async with self._lock:
+            cores = list(self._cores.values())
+            self._cores.clear()
+            self._active.clear()
+        for core in cores:
+            await self._close(core)
+
+
 class RunRequest(BaseModel):
     task: str
+    #: 多会话隔离键；单 core 模式下传入会被拒绝，避免“看似隔离”。
+    session_id: str | None = None
+    #: 受信服务间 run 标识；仅 X-Service-Key 匹配时接受。
+    run_id: str | None = None
 
 
 def create_app(
@@ -52,12 +186,44 @@ def create_app(
     lifespan: Any = None,
     *,
     auth: ApiKeyAuth | None = None,
+    service_key: str | None = None,
     rate_limit: RateLimitConfig | None = None,
     guard: ResponseGuardConfig | None = None,
     readiness_probes: dict | None = None,
     readiness_timeout: float = DEFAULT_PROBE_TIMEOUT,
+    core_factory: Callable[[str], Any] | None = None,
+    max_sessions: int = 64,
 ) -> FastAPI:
-    app = FastAPI(title="YAI Agent Core API", version="0.1.0", lifespan=lifespan)
+    session_pool = (
+        _SessionCorePool(core_factory, max_sessions)
+        if core_factory is not None
+        else None
+    )
+
+    @contextlib.asynccontextmanager
+    async def _lifespan(app: FastAPI):
+        try:
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(app):
+                    yield
+        finally:
+            if session_pool is not None:
+                await session_pool.close_all()
+
+    app = FastAPI(
+        title="YAI Agent Core API", version="0.1.0", lifespan=_lifespan
+    )
+    if service_key is None:
+        service_key = os.environ.get("YAI_SERVICE_KEY") or None
+    runs: dict[str, asyncio.Task[Any]] = {}
+
+    def _require_service_key(request: Request) -> None:
+        presented = request.headers.get("x-service-key", "")
+        if not service_key or not hmac.compare_digest(presented, service_key):
+            raise HTTPException(status_code=403, detail="service key 无效或未配置")
+    app.state.session_pool = session_pool
     commit = os.getenv("YAI_GIT_COMMIT", "dev")
     slug = os.getenv("YAI_PROJECT_SLUG", "yai-agent-core")
 
@@ -98,10 +264,13 @@ def create_app(
             need_auth = auth_cfg.should_protect(path) or (
                 path == "/metrics" and metrics_protected
             )
-            if need_auth and not auth_cfg.check_header(
-                request.headers.get("authorization"),
-                request.headers.get("x-api-key"),
-            ):
+            principal = None
+            if need_auth:
+                principal = auth_cfg.principal(
+                    request.headers.get("authorization"),
+                    request.headers.get("x-api-key"),
+                )
+            if need_auth and principal is None:
                 # 未授权在中间件层直接 401：不进 core，不花模型钱。
                 return JSONResponse(
                     status_code=401,
@@ -111,6 +280,8 @@ def create_app(
                     },
                     headers={"WWW-Authenticate": "Bearer"},
                 )
+            if principal is not None:
+                request.state.session_principal = principal
             return await call_next(request)
 
     # 2) 限流（外层）：最后注册 => 最外层。所有 POST /v1/agent/run（含未授权
@@ -132,6 +303,7 @@ def create_app(
                 key = client_ip(
                     request.headers.get("x-forwarded-for"),
                     request.client.host if request.client else None,
+                    config.trusted_proxies,
                 )
                 # 先算全局再算每 IP：全局拒绝时不消耗该 IP 的配额。反向的代价是
                 # "全局放行但该 IP 超限"时白扣一个全局名额——宁可多拦不可漏放，
@@ -194,9 +366,49 @@ def create_app(
     async def list_tools() -> list[dict]:
         return core.list_tools()
 
+    async def _run_target(req: RunRequest, request: Request) -> Any:
+        if session_pool is None:
+            if req.session_id and req.run_id is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="当前服务是单 core 模式；如需会话隔离，请配置 core_factory",
+                )
+            if req.run_id:
+                return await core.run(req.task, run_id=req.run_id)
+            return await core.run(req.task)
+        if not req.session_id:
+            raise HTTPException(status_code=400, detail="多会话模式必须提供 session_id")
+        principal = getattr(request.state, "session_principal", "anonymous")
+        session_key = f"{principal}:{req.session_id}"
+        target = await session_pool.acquire(session_key)
+        try:
+            if req.run_id:
+                return await target.run(req.task, run_id=req.run_id)
+            return await target.run(req.task)
+        finally:
+            await session_pool.release(session_key)
+
     @app.post("/v1/agent/run")
-    async def run_agent(req: RunRequest) -> dict:
-        result = await core.run(req.task)
+    async def run_agent(req: RunRequest, request: Request) -> Any:
+        if req.run_id:
+            _require_service_key(request)
+            if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", req.run_id):
+                raise HTTPException(status_code=400, detail="run_id 非法")
+            if req.run_id in runs:
+                raise HTTPException(status_code=409, detail="run_id 已在运行")
+            task = asyncio.create_task(_run_target(req, request))
+            runs[req.run_id] = task
+            try:
+                result = await task
+            except asyncio.CancelledError:
+                return JSONResponse(
+                    status_code=499,
+                    content={"run_id": req.run_id, "status": "cancelled"},
+                )
+            finally:
+                runs.pop(req.run_id, None)
+        else:
+            result = await _run_target(req, request)
         payload = {
             "strategy": result.strategy.value,
             "final_text": result.final_text,
@@ -207,6 +419,17 @@ def create_app(
         }
         # 守卫默认开启：超上限的事件/正文被有界裁剪并标记 truncated。
         return bound_payload(payload, guard_config) if guard_config.enabled else payload
+
+    @app.post("/v1/agent/runs/{run_id}/cancel")
+    async def cancel_run(run_id: str, request: Request) -> dict:
+        _require_service_key(request)
+        task = runs.get(run_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="run 不存在或已结束")
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+        return {"run_id": run_id, "status": "cancelled"}
 
     return app
 

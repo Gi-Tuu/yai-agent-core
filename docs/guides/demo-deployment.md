@@ -43,7 +43,16 @@
 2. 控制台 **New → Blueprint**，选择 `yai-agent-core` 仓库，Render 会读取 `render.yaml`
    自动生成一个 Free 的 Docker Web Service（区域 Singapore，健康检查路径 `/health`）。
 3. Blueprint 向导会提示填写标记为 `sync: false` 的 Secret：`OPENAI_API_KEY` = DeepSeek Key，粘贴即可。
+   `YAI_API_KEY` 由 Render 自动生成；部署后在 Environment 里查看，客户端需带
+   `Authorization: Bearer <key>`（否则 `/v1/*` 返回 401）。
    其余变量（`OPENAI_BASE_URL`、`LLM_MODEL`、`YAI_PROJECT_SLUG` 等）已在 yaml 里写好。
+
+> **多会话**：`/v1/agent/run` 必须带 `session_id`；示例服务按 session 建独立 core。
+> 不同 API Key 的 session 命名空间相互隔离；同一个 Key 仍代表同一租户，
+> 不要把同一个 Key 分发给互不信任的用户。
+>
+> 限流默认按对端 IP；在 Render/Caddy 反代后请配置 `YAI_TRUSTED_PROXIES`（支持 CIDR），
+> 否则所有用户会共享代理 IP 的一个限流桶。
 4. 点 **Apply / Deploy**，云端开始构建（海外环境用官方 PyPI，不需要 `INDEX_URL`）。
 5. 两个自动化约定（已在代码里处理，无需手动操作）：
    - **端口**：Render 注入 `PORT`（默认 10000），Dockerfile 的 CMD 是
@@ -136,8 +145,10 @@ BASE=https://<你的域名>
 curl $BASE/health                                 # 期望 {"status":"ok","commit":"<40位>"}
 curl $BASE/.well-known/yai-verification.json   # 期望 schemaVersion/slug/commit，commit 与上面一致
 curl $BASE/v1/tools                                # 期望工具清单
-curl -X POST $BASE/v1/agent/run -H "Content-Type: application/json" \
-  -d '{"task":"列出我的全部笔记"}'                  # 期望 strategy/events/final_text
+curl -X POST $BASE/v1/agent/run \
+  -H "Authorization: Bearer $YAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"task":"列出我的全部笔记","session_id":"demo"}'  # 期望 strategy/events/final_text
 docker compose ps                                   # caddy 与 app 均 healthy
 ```
 四项全过 = 公网演示部署达标。

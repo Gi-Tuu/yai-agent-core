@@ -407,6 +407,7 @@ class SidecarServer:
                 max_iters=int(params.get("max_iters", 6)),
                 tool_result_char_limit=params.get("tool_result_char_limit", 16_000),
                 context_compaction=bool(params.get("context_compaction", False)),
+                context_max_chars=int(params.get("context_max_chars", 24000)),
                 model_timeout=params.get("model_timeout", 60.0),
                 tool_timeout=params.get("tool_timeout"),
             )
@@ -443,19 +444,39 @@ class SidecarServer:
         }
 
     async def _shutdown(self) -> dict[str, Any]:
-        await self._cleanup()
+        degraded = await self._cleanup()
         self._stopping = True
-        return {"stopped": True}
+        result: dict[str, Any] = {"stopped": True}
+        if degraded:
+            # 不假装正常关闭：任务没有响应取消，core/bridge 仍被它持有。
+            result["degraded"] = "active_run_still_running"
+        return result
 
-    async def _cleanup(self) -> None:
+    async def _cleanup(self) -> bool:
+        """收尾；返回 True 表示 active run 超时未退出（degraded）。"""
         if self._closed:
-            return
+            return False
         self._closed = True
         task = self._active_run
+        degraded = False
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+            # 收尾必须给 bridge 留出可返回的预算；任务若吞掉 CancelledError，
+            # asyncio.timeout/wait_for 会继续等取消完成，反而无界。这里用
+            # asyncio.wait 只等“完成或超时”，不等待取消握手。
+            _done, pending = await asyncio.wait({task}, timeout=2.0)
+            degraded = bool(pending) and not task.done()
+            if task.done():
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    task.exception()
+        if degraded:
+            # 保留 _active_run / bridges / core：由任务自己的 finally 收尾；
+            # 进程退出时 transport 的 SIGTERM 是最终兜底。
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(RpcError(SHUTTING_DOWN, "sidecar 正在关闭"))
+            self._pending.clear()
+            return True
         self._active_run = None
         self._active_run_id = None
         for bridge in reversed(self._bridges):
@@ -472,6 +493,7 @@ class SidecarServer:
             if not future.done():
                 future.set_exception(RpcError(SHUTTING_DOWN, "sidecar 正在关闭"))
         self._pending.clear()
+        return False
 
     # ------------------------------------------------------------------ 运行
 
@@ -509,10 +531,26 @@ class SidecarServer:
     async def _cancel_run(self, params: dict[str, Any]) -> dict[str, Any]:
         run_id = params.get("run_id")
         task = self._active_run
-        if task is None or task.done() or run_id != self._active_run_id:
+        if task is None or task.done():
+            return {"cancelled": False, "run_id": run_id}
+        # 兼容旧客户端（不传 run_id）：没有明确 id 时取消当前这次 run。
+        # 传了 id 就必须匹配，避免误取消另一条并发任务。
+        if run_id not in (None, "", self._active_run_id):
             return {"cancelled": False, "run_id": run_id}
         task.cancel()
-        return {"cancelled": True, "run_id": run_id}
+        # 给 _execute_run 的 finally 一个短暂的执行窗口，避免紧接着的
+        # agent/run 仍看到 busy（取消已返回但任务尚未清理）。
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            async with asyncio.timeout(2.0):
+                await task
+        return {"cancelled": True, "run_id": self._active_run_id or run_id}
+
+    async def _send_terminal(self, message: dict[str, Any]) -> None:
+        """终态通知尽力送达；stdout 已断开时不能让任务以裸异常结束。"""
+        try:
+            await self._send(message)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     async def _execute_run(
         self, run_id: str, task: str, subject: Subject | None
@@ -534,12 +572,12 @@ class SidecarServer:
                 )
                 seq += 1
         except asyncio.CancelledError:
-            await self._send(
+            await self._send_terminal(
                 notification("agent/cancelled", {"run_id": run_id, "reason": "cancelled"})
             )
             raise
         except Exception as exc:  # noqa: BLE001 - 运行失败以通知返回，不杀进程
-            await self._send(
+            await self._send_terminal(
                 notification(
                     "agent/error",
                     {
